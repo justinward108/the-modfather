@@ -26,8 +26,8 @@ async def test_signup_and_start_never_publish_a_role_roster_even_for_legacy_them
     assert not any('roster' in field.name.lower() for field in fields)
     assert 'Godfather' not in w.ch.text() and 'Doctor' not in w.ch.text()
     assert 'Godfather' in w.cog.channel(g, 'host').text()
-    roster = await run(w.cog.game_roster, w.cog, I(w, w.players[0]))
-    assert 'secret' in roster.said() and all(private for _, private in roster.out)
+    assert w.cog.game.get_command('roster') is None
+    assert not hasattr(w.cog, 'game_roster')
     choices = await w.cog.ac_claim_role(I(w, w.players[0]), '')
     assert not choices
     choices = await w.cog.ac_claim_char(I(w, w.players[0]), '')
@@ -160,3 +160,8 @@ async def test_host_delivery_failure_never_posts_private_information_publicly(wo
     w.host.dm_open = False
     await w.cog.tell_host(g, 'CONFIDENTIAL role assignments')
     assert 'CONFIDENTIAL' not in w.ch.text()
+
+
+def test_roster_is_not_registered_in_any_player_command_group():
+    assert GameCog.game.get_command('roster') is None
+    assert all(command.name != 'roster' for command in GameCog.game.walk_commands())

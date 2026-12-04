@@ -32,7 +32,7 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | `/factionkill target` | Send your faction's night kill |
 | `/quit` | Ask to leave. The host is told and the sub list is pinged |
 | `/sub join` · `/sub leave` · `/sub list` | Substitute list |
-| `/game status` · `/game roster` | Who's alive/dead and the current deadline · the secret setup (GM only until game over) |
+| `/game status` | Who's alive/dead and the current deadline; secret roles are omitted |
 
 **Hosts**
 
@@ -213,7 +213,7 @@ Notes are separate from role PMs, shared player–GM rooms and game snapshots. G
 
 ### Secret roles, channels and assistants
 
-The role roster is never included in signups or the game-start post, even for old themes that enabled the former open-setup setting. `/game roster` is GM-only until game over. Character/role claim autocomplete uses only claims already stated and public death reveals, not the hidden setup. Claims are not verified against the setup, and public status/vote displays hide living characters. The GM's full assignment list remains private; failure to deliver private host information never falls back to a public message.
+The role roster is never included in signups or the game-start post, even for old themes that enabled the former open-setup setting. `/game roster` is not registered at all, so it is absent from the player command list. The GM receives the full role assignment list in the private host channel. Character/role claim autocomplete uses only claims already stated and public death reveals, not the hidden setup. Claims are not verified against the setup, and public status/vote displays hide living characters. Failure to deliver private host information never falls back to a public message. Updating and restarting the bot resyncs the command list with Discord and removes the old subcommand.
 
 Each game creates **dead-chat**, a private channel for **every non-Town faction**, and individual **player–GM rooms**. No Town faction chat is created. The bot copies role messages, night results and submitted/cancelled personal actions into the player's private room; players can also talk there with the GM. Private bot DMs remain available, but extra people cannot be added to a bot DM, so the server rooms provide shared assistance. Missing rooms are repaired when a running game reconnects.
 
