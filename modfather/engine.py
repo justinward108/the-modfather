@@ -71,6 +71,7 @@ class Game:
     winners: list = field(default_factory=list)
     channels: dict = field(default_factory=dict)         # "category", "host", "dead", "faction:<name>"
     roles_ids: dict = field(default_factory=dict)        # "alive", "dead" Discord role ids
+    channel_permission_snapshot: list | None = None    # original main-channel overwrites for restoration
     history: list = field(default_factory=list)          # public event log
     created: float = field(default_factory=time.time)
 

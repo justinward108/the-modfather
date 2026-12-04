@@ -27,6 +27,16 @@ CREATE TABLE IF NOT EXISTS guild_config (
     guild_id INTEGER PRIMARY KEY,
     data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS player_notes (
+    guild_id INTEGER NOT NULL,
+    game_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    game_name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    updated REAL NOT NULL,
+    PRIMARY KEY (guild_id, game_id, user_id)
+);
 """
 
 DEFAULT_CONFIG = {"admin_role_id": None, "host_role_id": None, "timezone": None}
@@ -88,6 +98,39 @@ class Store:
         cur = await self.db.execute(
             "SELECT data FROM games WHERE guild_id=? ORDER BY updated DESC LIMIT ?", (guild_id, limit))
         return [json.loads(r["data"]) for r in await cur.fetchall()]
+
+    # Private notebooks (separate from game snapshots and character slots).
+    async def get_game(self, guild_id: int, game_id: str) -> dict | None:
+        cur = await self.db.execute("SELECT data FROM games WHERE guild_id=? AND id=?", (guild_id, game_id))
+        row = await cur.fetchone()
+        return json.loads(row['data']) if row else None
+
+    async def get_note(self, guild_id: int, game_id: str, user_id: int) -> dict | None:
+        cur = await self.db.execute("SELECT * FROM player_notes WHERE guild_id=? AND game_id=? AND user_id=?",
+                                    (guild_id, game_id, user_id))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def latest_note(self, guild_id: int, user_id: int) -> dict | None:
+        cur = await self.db.execute("SELECT * FROM player_notes WHERE guild_id=? AND user_id=? ORDER BY updated DESC LIMIT 1",
+                                    (guild_id, user_id))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def save_note(self, guild_id: int, game_id: str, user_id: int, game_name: str,
+                        text: str, expected_revision: int) -> bool:
+        """Save one user's notebook, rejecting stale modal edits instead of overwriting them."""
+        if not isinstance(text, str) or len(text) > 4000:
+            raise ValueError("Notes must be text of at most 4000 characters")
+        if expected_revision == 0:
+            cur = await self.db.execute("INSERT OR IGNORE INTO player_notes VALUES (?,?,?,?,?,1,?)",
+                                        (guild_id, game_id, user_id, game_name, text, time.time()))
+        else:
+            cur = await self.db.execute("UPDATE player_notes SET text=?, game_name=?, revision=revision+1, updated=? "
+                                        "WHERE guild_id=? AND game_id=? AND user_id=? AND revision=?",
+                                        (text, game_name, time.time(), guild_id, game_id, user_id, expected_revision))
+        await self.db.commit()
+        return cur.rowcount == 1
 
     # config
     async def get_config(self, guild_id: int) -> dict:

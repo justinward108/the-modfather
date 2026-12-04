@@ -24,13 +24,31 @@ class FakeChannel:
     def __init__(self, name, guild):
         self.id, self.name, self.guild = next(ids), name, guild
         self.sent, self.perms, self.deleted = [], {}, False
+        self.messages, self.pinned = [], []
+        self.overwrites = {}
 
     async def send(self, content=None, embed=None, view=None, **kw):
         self.sent.append(content if content is not None else f"<embed {embed.title if embed else ''}>")
-        return NS(id=next(ids))
+        message = NS(id=next(ids), content=self.sent[-1])
+        async def pin(reason=None):
+            self.pinned.append(message.content)
+        message.pin = pin
+        self.messages.append(message)
+        return message
 
     async def set_permissions(self, target, overwrite=None, reason=None, **perms):
         self.perms[getattr(target, "id", target)] = perms or overwrite
+        if overwrite is not None:
+            self.overwrites[target] = overwrite
+        elif perms:
+            self.overwrites[target] = discord.PermissionOverwrite(**perms)
+        else:
+            self.overwrites.pop(target, None)
+
+    async def edit(self, *, overwrites, reason=None):
+        self.overwrites = overwrites
+        for target, overwrite in overwrites.items():
+            self.perms[target.id] = {key:value for key,value in overwrite if value is not None}
 
     async def fetch_message(self, mid):
         async def edit(**kw):
@@ -99,12 +117,13 @@ class FakeGuild:
 
     async def create_category(self, name, overwrites=None):
         c = FakeChannel(name, self)
+        c.overwrites = overwrites or {}
         self.channels[c.id] = c
         return c
 
     async def create_text_channel(self, name, category=None, overwrites=None):
         c = FakeChannel(name, self)
-        c.overwrites = overwrites
+        c.overwrites = overwrites if overwrites is not None else dict(getattr(category, 'overwrites', {}))
         self.channels[c.id] = c
         return c
 
@@ -122,6 +141,10 @@ class FakeResponse:
 
     async def defer(self, **kw):
         self.done = True
+
+    async def send_modal(self, modal):
+        self.done = True
+        self.inter.modal = modal
 
     async def edit_message(self, **kw):
         self.done = True
@@ -142,7 +165,10 @@ class FakeInteraction:
         self.out.append((content or (embed.title if embed else ""), ephemeral))
 
     async def original_response(self):
-        return NS(id=next(ids))
+        async def pin(reason=None):
+            channel = self.guild.get_channel(self.channel_id)
+            channel.pinned.append(self.out[0][0] if self.out else '')
+        return NS(id=next(ids), pin=pin)
 
     def said(self):
         return "\n".join(str(c) for c, _ in self.out)
