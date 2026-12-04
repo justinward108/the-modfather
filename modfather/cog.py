@@ -135,7 +135,11 @@ class GameCog(commands.Cog):
         return bool(rid and any(r.id == rid for r in member.roles))
 
     async def require_host(self, inter: discord.Interaction, g: Game):
-        if inter.user.id == g.host_id or await self.is_admin(inter.user):
+        if inter.user.id == g.host_id:
+            return
+        if not themes.can_access(g.theme, inter.user.id):
+            raise GameError("Only this private game's host can use its host controls.")
+        if await self.is_admin(inter.user):
             return
         raise GameError("Only the host (or a server admin) can do that.")
 
@@ -369,6 +373,47 @@ class GameCog(commands.Cog):
             return reason
         return f"**{p.name}** votes **{who}** ({g.votes_on(target)}/{g.threshold(target)})."
 
+    async def phase_announcement(self, g: Game, phase: str):
+        text = g.announcement_drafts.pop(phase, None)
+        if text is None:
+            text = g.theme.get("announcements", {}).get(phase, "")
+        if text:
+            await self.post(g, themes.render_announcement(text, {
+                "theme": g.theme["name"], "day": g.day, "alive": len(g.living()),
+                "majority": g.majority(), "deadline": render.deadline_line(g),
+            }), allowed_mentions=discord.AllowedMentions.none())
+
+    @host.command(name="reveal", description="Override a living player's death reveal")
+    @app_commands.choices(mode=[app_commands.Choice(name=n, value=v) for n, v in [
+        ("Use slot/theme setting", "inherit"), ("Character, role and faction", "role"),
+        ("Character and faction", "alignment"), ("Character only (hide role and faction)", "none")]])
+    async def host_reveal(self, inter: discord.Interaction, player: str, mode: str):
+        g = self.game_for(inter)
+        await self.require_host(inter, g)
+        async with self.lock(g):
+            g.set_reveal(self.target_id(g, player), mode)
+            await self.save(g)
+        await reply(inter, f"Death reveal for {player}: {mode}. Existing public reveals cannot be retracted.", ephemeral=True)
+
+    @host.command(name="announcement", description="Draft and preview the next day/night announcement; not posted yet")
+    @app_commands.choices(phase=[app_commands.Choice(name="Day", value="day"), app_commands.Choice(name="Night", value="night")])
+    async def host_announcement(self, inter: discord.Interaction, phase: str, text: str = ""):
+        g = self.game_for(inter)
+        await self.require_host(inter, g)
+        if phase not in ("day", "night"):
+            raise GameError("Choose day or night.")
+        try:
+            text = themes.announcement_template(text)
+        except themes.ThemeError as e:
+            raise GameError(str(e)) from e
+        async with self.lock(g):
+            g.announcement_drafts[phase] = text
+            await self.save(g)
+        preview = themes.render_announcement(text, {"theme": g.theme["name"], "day": g.day + (phase == "day"),
+            "alive": len(g.living()), "majority": g.majority(), "deadline": "[phase deadline set at transition]"})
+        await reply(inter, f"Saved for the next {phase} transition. Preview (current living players):\n{preview or '(No flavor text)'}\n"
+                    "Automatic deaths, votes and deadline instructions are still posted.", ephemeral=True)
+
     async def begin_night(self, g: Game, deadline: float | None = None):
         g.start_night()
         if deadline:
@@ -377,6 +422,7 @@ class GameCog(commands.Cog):
             await self.apply_default_deadline(g)
         await self.set_speaking(g, False)
         due = render.deadline_line(g)
+        await self.phase_announcement(g, "night")
         await self.post(g, f"🌙 **Night {g.day} has begun.** The channel is locked. "
                            "Send night actions with `/action` (only you will see it)."
                            + (f"\n{due}" if due else ""))
@@ -408,6 +454,7 @@ class GameCog(commands.Cog):
         await self.set_speaking(g, True)
         alive = g.living()
         due = render.deadline_line(g)
+        await self.phase_announcement(g, "day")
         await self.post(g, f"☀️ **Day {g.day} has begun!** {len(alive)} players alive — "
                            f"{g.majority()} votes to lynch. Vote with `/vote` or `VOTE: name`."
                            + (f"\n{due}" if due else ""))
@@ -444,13 +491,31 @@ class GameCog(commands.Cog):
     async def ac_alive(self, inter, current):
         return await self.ac_living(inter, current)
 
+    @host_reveal.autocomplete("player")
+    async def ac_reveal_player(self, inter, current):
+        return await self.ac_alive(inter, current)
+
+    async def ac_action(self, inter, current):
+        try:
+            g = self.game_for(inter)
+            p = g.require_player(inter.user.id)
+        except GameError:
+            return []
+        choices = []
+        for a in g.action_options(p):
+            remaining = g.uses_remaining(p, a)
+            if current.lower() in (a["name"] + " " + a["id"]).lower() and remaining != 0:
+                label = a["name"] + (" (unlimited)" if remaining is None else f" ({remaining} left)")
+                choices.append(app_commands.Choice(name=label[:100], value=a["id"]))
+        return choices[:25]
+
     async def ac_any_player(self, inter, current):
         return await self.ac_living(inter, current, alive_only=False)
 
     async def ac_theme(self, inter, current):
         out = []
         for t in await self.bot.store.list_themes(inter.guild_id):
-            if current.lower() in t["name"].lower():
+            if themes.can_access(t, inter.user.id) and current.lower() in t["name"].lower():
                 out.append(app_commands.Choice(name=f"{t['name']} ({len(t['slots'])} slots)"[:100],
                                                value=t["id"]))
         return out[:25]
@@ -460,6 +525,8 @@ class GameCog(commands.Cog):
             g = self.game_for(inter)
         except GameError:
             return []
+        if not themes.can_access(g.theme, inter.user.id) and not g.player(inter.user.id) and inter.user.id != g.host_id:
+            return []
         names = sorted({s["character"] for s in g.theme["slots"]})
         return [app_commands.Choice(name=n[:100], value=n[:100]) for n in names
                 if current.lower() in n.lower()][:25]
@@ -468,6 +535,8 @@ class GameCog(commands.Cog):
         try:
             g = self.game_for(inter)
         except GameError:
+            return []
+        if not themes.can_access(g.theme, inter.user.id) and not g.player(inter.user.id) and inter.user.id != g.host_id:
             return []
         names = sorted({themes.slot_role(g.theme, s)["name"] for s in g.theme["slots"]})
         out = [app_commands.Choice(name=n[:100], value=n[:100]) for n in names
@@ -491,7 +560,7 @@ class GameCog(commands.Cog):
     @mafia.command(name="dashboard", description="Get the link to the theme builder")
     async def dashboard(self, inter: discord.Interaction):
         await reply(inter, f"Theme builder: {config.PUBLIC_URL}/  (log in with Discord; you need "
-                           "Manage Server or the bot's admin role on this server)", ephemeral=True)
+                           "the host role, Manage Server or the bot's admin role on this server)", ephemeral=True)
 
     @mafia.command(name="config", description="Set which roles can manage themes and host games")
     @app_commands.describe(admin_role="Can edit themes and control any game",
@@ -526,7 +595,7 @@ class GameCog(commands.Cog):
         if self.game_in_channel(inter.channel_id):
             raise GameError("There's already a game running in this channel.")
         t = await self.bot.store.get_theme(inter.guild_id, theme)
-        if not t:
+        if not t or not themes.can_access(t, inter.user.id):
             raise GameError("I can't find that theme. Pick one from the list.")
         t = themes.validate(t)
         counts = themes.supported_counts(t)
@@ -653,6 +722,7 @@ class GameCog(commands.Cog):
                 await self.apply_default_deadline(g)
                 await self.set_speaking(g, True)
                 due = render.deadline_line(g)
+                await self.phase_announcement(g, "day")
                 await self.post(g, f"☀️ **Day 1 has begun!** {g.majority()} votes to lynch."
                                 + (f"\n{due}" if due else ""))
             else:
@@ -668,7 +738,7 @@ class GameCog(commands.Cog):
     @game.command(name="roster", description="Show the characters and roles in this setup")
     async def game_roster(self, inter: discord.Interaction):
         g = self.game_for(inter)
-        if not g.theme["settings"]["public_roster"] and not await self.is_admin(inter.user) \
+        if not g.theme["settings"]["public_roster"] and not (themes.can_access(g.theme, inter.user.id) and await self.is_admin(inter.user)) \
                 and inter.user.id != g.host_id:
             raise GameError("This is a closed setup; the roster is secret.")
         for i, part in enumerate(render.chunks(render.roster(g))):
@@ -792,7 +862,7 @@ class GameCog(commands.Cog):
         g = self.game_for(inter)
         if g.phase == SIGNUPS:
             raise GameError("The game hasn't started.")
-        is_host = inter.user.id == g.host_id or await self.is_admin(inter.user)
+        is_host = inter.user.id == g.host_id or (themes.can_access(g.theme, inter.user.id) and await self.is_admin(inter.user))
         if g.player(inter.user.id) and g.player(inter.user.id).alive and g.phase != ENDED:
             is_host = False      # a living player who is also an admin gets the public view
         everything = is_host and (private is not False) and g.phase != ENDED
@@ -840,28 +910,46 @@ class GameCog(commands.Cog):
         for part in parts[1:]:
             await inter.followup.send(part)
 
-    @app_commands.command(name="action", description="Send your night action (private)")
+    @app_commands.command(name="abilities", description="See all your available night actions and remaining uses (private)")
     @app_commands.guild_only()
-    @app_commands.autocomplete(target=ac_alive, target2=ac_alive)
+    async def abilities_cmd(self, inter: discord.Interaction):
+        g = self.game_for(inter)
+        p = g.require_player(inter.user.id, alive=False)
+        lines = ["**Your night actions — choose ONE per night.**"]
+        for a in g.action_options(p):
+            left = g.uses_remaining(p, a)
+            target_help = "no target" if a["ability"] in ("commute", "none") else "two targets" if a["ability"] in ("bus", "redirect") else "target(s) and a note" if a["ability"] == "manual" else "one target"
+            lines.append(f"**{a['name']}** — {target_help}; " +
+                         ("unlimited uses" if left is None else f"{left} uses left"))
+        if len(lines) == 1:
+            lines.append("No personal night actions.")
+        lines.append("Use `/action action:` to choose; changing or cancelling before the host applies the night spends no uses.")
+        for part in render.chunks("\n".join(lines)):
+            await reply(inter, part, ephemeral=True)
+
+    @app_commands.command(name="action", description="Choose your ONE night action (private); a new choice replaces the old one")
+    @app_commands.guild_only()
+    @app_commands.autocomplete(target=ac_alive, target2=ac_alive, action=ac_action)
     async def action_cmd(self, inter: discord.Interaction, target: str | None = None,
-                         target2: str | None = None, note: str | None = None):
+                         target2: str | None = None, note: str | None = None, action: str | None = None):
         g = self.game_for(inter)
         async with self.lock(g):
             ids = [self.target_id(g, t) for t in (target, target2) if t]
-            a = g.submit_action(inter.user.id, ids, note or "")
+            a = g.submit_action(inter.user.id, ids, note or "", action)
             await self.notify_if_all_in(g)
             await self.save(g)
         names = ", ".join(g.label(g.players[str(t)]) for t in a["targets"]) or "no target"
-        await reply(inter, f"✅ Night action saved: **{names}**"
+        await reply(inter, f"✅ {a.get('name', 'Night action')} saved: **{names}**"
                            + (f" — “{a['note']}”" if a["note"] else "")
-                           + ". You can change it until the night ends.", ephemeral=True)
+                           + ". This replaces your previous choice. You can change it until actions close.", ephemeral=True)
 
     @app_commands.command(name="unaction", description="Cancel your night action")
     @app_commands.guild_only()
-    async def unaction_cmd(self, inter: discord.Interaction):
+    @app_commands.autocomplete(action=ac_action)
+    async def unaction_cmd(self, inter: discord.Interaction, action: str | None = None):
         g = self.game_for(inter)
         async with self.lock(g):
-            g.cancel_action(inter.user.id)
+            g.cancel_action(inter.user.id, action)
             await self.save(g)
         await reply(inter, "Night action cancelled.", ephemeral=True)
 
@@ -1104,7 +1192,7 @@ class GameCog(commands.Cog):
             await self.tell_host(g, "⚠️ Couldn't update roles/permissions for the replacement.")
         ok = await self.dm(new.id, embed=card_embed(render.role_card(g, p)))
         history = ""
-        if g.actions.get(str(new.id)):
+        if any(k == str(new.id) or k.startswith(f"{new.id}:") for k in g.actions):
             history = " Their night action carries over."
         await self.post(g, f"🔁 {new.mention} has replaced **{old_name}** as **{g.character(p)}**.")
         await inter.followup.send(f"Done.{history}" + ("" if ok else

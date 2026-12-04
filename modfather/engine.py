@@ -27,6 +27,11 @@ class Player:
     slot: int
     alive: bool = True
     death: str = ""              # e.g. "Lynched Day 2", "Killed Night 1", "Modkilled Day 3"
+    reveal_on_death: str | None = None
+    death_reveal: str | None = None
+    action_uses: dict = field(default_factory=dict)
+    action_last_targets: dict = field(default_factory=dict)
+    kill_count: int = 0
     shots_used: int = 0
     last_target: int | None = None
     needs_replacement: bool = False
@@ -60,6 +65,8 @@ class Game:
     deadline: float | None = None        # end of the current day / night-action deadline (unix time)
     actions_closed: bool = False         # night actions locked (deadline passed or host closed them)
     reminders_sent: list = field(default_factory=list)   # hours-before already announced this phase
+    announcement_drafts: dict = field(default_factory=dict)
+    applied_nights: list = field(default_factory=list)
     winners: list = field(default_factory=list)
     channels: dict = field(default_factory=dict)         # "category", "host", "dead", "faction:<name>"
     roles_ids: dict = field(default_factory=dict)        # "alive", "dead" Discord role ids
@@ -229,6 +236,9 @@ class Game:
         for store in (self.claims, self.actions):
             if old_key in store:
                 store[new_key] = store.pop(old_key)
+        for key in list(self.actions):
+            if key.startswith(old_key + ":"):
+                self.actions[new_key + key[len(old_key):]] = self.actions.pop(key)
         for fk in self.faction_kills.values():
             if fk.get("actor") == old_uid:
                 fk["actor"] = new_uid
@@ -248,6 +258,7 @@ class Game:
     def kill(self, uid: int, cause: str) -> Player:
         """Remove a player from the game (night death, lynch, modkill, host kill)."""
         p = self.require_player(uid)
+        p.death_reveal = self.reveal_mode(p)
         p.alive = False
         p.death = cause
         p.needs_replacement = False
@@ -256,7 +267,9 @@ class Game:
         for voter, target in list(self.votes.items()):
             if target == uid:
                 del self.votes[voter]
-        self.actions.pop(key, None)
+        for action_key in list(self.actions):
+            if action_key == key or action_key.startswith(key + ":"):
+                del self.actions[action_key]
         for fac, fk in list(self.faction_kills.items()):
             if fk.get("actor") == uid or fk.get("target") == uid:
                 del self.faction_kills[fac]
@@ -270,11 +283,24 @@ class Game:
         if p.alive:
             raise GameError(f"{p.name} is already alive.")
         p.alive, p.death = True, ""
+        p.death_reveal = None
         self.log(f"{self.label(p)} was revived by the host.")
         return p
 
+    def reveal_mode(self, p: Player) -> str:
+        if not p.alive and p.death_reveal:
+            return p.death_reveal
+        override = p.reveal_on_death or self.slot(p).get("reveal_on_death", "inherit")
+        return self.theme["settings"]["reveal_on_death"] if override == "inherit" else override
+
+    def set_reveal(self, uid: int, mode: str):
+        p = self.require_player(uid)
+        if mode not in themes.REVEAL | {"inherit"}:
+            raise GameError("Reveal must be inherit, role, alignment or none.")
+        p.reveal_on_death = None if mode == "inherit" else mode
+
     def flip_text(self, p: Player) -> str:
-        reveal = self.theme["settings"]["reveal_on_death"]
+        reveal = self.reveal_mode(p)
         if reveal == "role":
             return f"{self.character(p)} — {self.role(p)['full_name']} ({self.slot(p)['faction']})"
         if reveal == "alignment":
@@ -476,7 +502,7 @@ class Game:
         if everything or self.phase == ENDED:
             return True
         p = self.slot_holder(slot)
-        return bool(p and not p.alive and self.theme["settings"]["reveal_on_death"] in ("role", "alignment"))
+        return bool(p and not p.alive and self.reveal_mode(p) in ("role", "alignment"))
 
     def vote_stats(self, scope: str = "final", everything: bool = False) -> list[dict]:
         """Per player slot: how many of their votes landed on Mafia vs not Mafia.
@@ -625,11 +651,10 @@ class Game:
             n = self._slot_role_name(s)
             copies[n] = copies.get(n, 0) + 1
         # dead players' revealed slots use up copies too
-        if self.theme["settings"]["reveal_on_death"] == "role":
-            for p in self.players.values():
-                if not p.alive:
-                    n = self.role(p)["name"]
-                    copies[n] = copies.get(n, 0) - 1
+        for p in self.players.values():
+            if not p.alive and self.reveal_mode(p) == "role":
+                n = self.role(p)["name"]
+                copies[n] = copies.get(n, 0) - 1
         out_c = {k: v for k, v in chars.items() if len(v) > 1}
         for p in self.players.values():   # a dead player's character is always revealed
             if not p.alive and chars.get(self.character(p)):
@@ -648,11 +673,36 @@ class Game:
                 return n
         return None
 
-    def submit_action(self, uid: int, targets: list[int], note: str = "") -> dict:
+    def action_options(self, p: Player) -> list[dict]:
+        configured = self.slot(p).get("night_actions")
+        if configured:
+            return configured
+        role = self.role(p)
+        if role["ability"] == "none":
+            return []
+        return [{"id": "default", "name": role["name"], "ability": role["ability"],
+                 "uses": self.shots_allowed(role["traits"])}]
+
+    def action_key(self, uid: int, aid: str) -> str:
+        return str(uid) if aid == "default" else f"{uid}:{aid}"
+
+    def uses_remaining(self, p: Player, action: dict) -> int | None:
+        used = p.shots_used if action["id"] == "default" else p.action_uses.get(action["id"], 0)
+        return None if action["uses"] is None else max(0, action["uses"] - used)
+
+    def submit_action(self, uid: int, targets: list[int], note: str = "", action: str | None = None) -> dict:
         self._check_actions_open()
         p = self.require_player(uid)
         role = self.role(p)
-        ability, traits = role["ability"], role["traits"]
+        options = self.action_options(p)
+        if not options:
+            raise GameError("Your role has no night action.")
+        if action is None and len(options) != 1:
+            raise GameError("Choose an action: " + ", ".join(a["id"] for a in options))
+        selected = next((a for a in options if a["id"] == action), None) if action else options[0]
+        if not selected:
+            raise GameError("That is not one of your night actions.")
+        ability, traits = selected["ability"], role["traits"]
         if ability == "none":
             raise GameError("Your role has no night action.")
         n = self.night_number()
@@ -662,8 +712,7 @@ class Game:
             raise GameError("You can only act on even nights.")
         if "day_action" in traits:
             raise GameError("Your ability is used during the day; tell the host.")
-        shots = self.shots_allowed(traits)
-        if shots is not None and p.shots_used >= shots:
+        if self.uses_remaining(p, selected) == 0:
             raise GameError("You have no uses of your ability left.")
         if ability == "manual":
             for t in targets:
@@ -681,16 +730,28 @@ class Game:
                 if "loyal" in traits and t != uid and \
                         self.slot(tp)["faction"] == self.slot(p)["faction"]:
                     raise GameError("Loyal: you can't target your own faction.")
-            if "non_consecutive" in traits and p.last_target in targets:
+            if "non_consecutive" in traits and (p.last_target if selected["id"] == "default" else p.action_last_targets.get(selected["id"])) in targets:
                 raise GameError("You can't target the same player two nights in a row.")
-        a = {"ability": ability, "targets": targets, "note": note[:500], "t": time.time()}
-        self.actions[str(uid)] = a
+        a = {"ability": ability, "action_id": selected["id"], "name": selected["name"],
+             "targets": targets, "note": note[:500], "t": time.time()}
+        # A menu of abilities, not simultaneous actions: changing the selection is free.
+        for key in list(self.actions):
+            if key == str(uid) or key.startswith(f"{uid}:"):
+                del self.actions[key]
+        for fac, queued in list(self.faction_kills.items()):
+            if queued["actor"] == uid:
+                del self.faction_kills[fac]
+        self.actions[self.action_key(uid, selected["id"])] = a
         return a
 
-    def cancel_action(self, uid: int) -> None:
+    def cancel_action(self, uid: int, action: str | None = None) -> None:
         self._check_actions_open()
-        if self.actions.pop(str(uid), None) is None:
-            raise GameError("You have no action queued.")
+        self.require_player(uid)
+        keys = [self.action_key(uid, action)] if action else [k for k in self.actions
+                if k == str(uid) or k.startswith(f"{uid}:")]
+        removed = [self.actions.pop(k) for k in keys if k in self.actions]
+        if not removed:
+            raise GameError("You have no matching action queued.")
 
     def submit_faction_kill(self, uid: int, target: int | None) -> str:
         self._check_actions_open()
@@ -702,6 +763,9 @@ class Game:
             self.faction_kills.pop(fac["name"], None)
             return fac["name"]
         self.require_player(target)
+        for key in list(self.actions):
+            if key == str(uid) or key.startswith(f"{uid}:"):
+                del self.actions[key]
         self.faction_kills[fac["name"]] = {"actor": uid, "target": target}
         return fac["name"]
 
@@ -716,11 +780,11 @@ class Game:
         """
         acts = []
         for uid_s, a in self.actions.items():
-            p = self.players.get(uid_s)
+            p = self.players.get(uid_s.split(":", 1)[0])
             if p and p.alive:
                 acts.append({"actor": p.user_id, "ability": a["ability"],
                              "targets": list(a["targets"]), "note": a.get("note", ""),
-                             "source": "role"})
+                             "source": "role", "name": a.get("name", self.role(p)["name"])})
         for fac, fk in self.faction_kills.items():
             actor = self.player(fk["actor"])
             if actor and actor.alive:
@@ -821,6 +885,7 @@ class Game:
 
         # 6. kills
         dead: dict[int, str] = {}
+        kill_credits = []
         cause = f"Killed Night {self.night_number()}"
         for a in landed:
             if a["ability"] not in ("kill", "strongkill"):
@@ -835,6 +900,8 @@ class Game:
             if live_guards and not strong:
                 g = live_guards[0]
                 dead[g] = cause
+                if a["source"] == "role":
+                    kill_credits.append([a["actor"], g])
                 log.append(f"{who} attacked {name(t)}; bodyguard {name(g)} died instead.")
                 continue
             if protected.get(t) and not strong:
@@ -844,6 +911,8 @@ class Game:
                 log.append(f"{who} attacked {name(t)}; they are bulletproof.")
                 continue
             dead[t] = cause
+            if a["source"] == "role":
+                kill_credits.append([a["actor"], t])
             log.append(f"{who} killed {name(t)}.")
 
         # 7. investigations
@@ -890,7 +959,7 @@ class Game:
 
         manual_out = [{"actor": a["actor"], "ability": "manual", "targets": a["targets"],
                        "note": a["note"],
-                       "text": f"{name(a['actor'])} — {self.role(self.players[str(a['actor'])])['full_name']}: "
+                       "text": f"{name(a['actor'])} — {a.get('name', self.role(self.players[str(a['actor'])])['full_name'])}: "
                                + (", ".join(name(t) for t in a["targets"]) or "no target")
                                + (f" — “{a['note']}”" if a["note"] else "")} for a in manual]
         for uid, hcause in self.host_kills:
@@ -898,25 +967,37 @@ class Game:
                 dead[uid] = hcause
                 log.append(f"Host kill: {name(uid)}.")
         return {"deaths": list(dead.items()), "results": results, "manual": manual_out,
-                "log": log, "blocked": sorted(blocked)}
+                "log": log, "blocked": sorted(blocked), "kill_credits": kill_credits}
 
     def apply_night(self, report: dict) -> list[Player]:
         """Commit a resolve_night() report: deaths, shot usage, non-consecutive memory."""
         if self.phase != NIGHT:
             raise GameError("It isn't night.")
+        if self.day in self.applied_nights:
+            raise GameError("This night's results have already been applied.")
+        self.applied_nights.append(self.day)
         for uid_s, a in self.actions.items():
-            p = self.players.get(uid_s)
-            if not p:
+            p = self.players.get(uid_s.split(":", 1)[0])
+            if not p or not p.alive:
                 continue
-            if a["ability"] not in ("none",):
+            aid = a.get("action_id", "default")
+            target = a["targets"][0] if a["targets"] else None
+            if aid == "default":
                 p.shots_used += 1
-            p.last_target = a["targets"][0] if a["targets"] else None
+                p.last_target = target
+            else:
+                p.action_uses[aid] = p.action_uses.get(aid, 0) + 1
+                p.action_last_targets[aid] = target
         self.host_kills = []
         died = []
         for uid, cause in report["deaths"]:
             p = self.player(uid)
             if p and p.alive:
                 died.append(self.kill(uid, cause))
+        died_ids = {p.user_id for p in died}
+        for actor, target in report.get("kill_credits", []):
+            if target in died_ids and self.player(actor):
+                self.player(actor).kill_count += 1
         return died
 
     # ------------------------------------------------------------ win conditions
@@ -925,7 +1006,8 @@ class Game:
 
         Town wins when no Mafia-kind players and no killing third parties remain.
         A Mafia-kind faction wins when it has at least half the living players and no
-        other killers remain. A lone killing third party wins at 1-v-1 or alone.
+        other killers remain. Killing third parties use their configured personal goal;
+        legacy setups retain the 1-v-1/alone rule.
         """
         alive = self.living()
         if not alive:
@@ -933,11 +1015,20 @@ class Game:
 
         def is_killer_tp(p):
             return self.faction_of(p)["kind"] == "third_party" and \
-                self.role(p)["ability"] in ("kill", "strongkill")
+                any(a["ability"] in ("kill", "strongkill") for a in self.action_options(p))
 
         mafia_factions = {self.slot(p)["faction"] for p in alive if self.faction_of(p)["kind"] == "mafia"}
         killer_tps = [p for p in alive if is_killer_tp(p)]
 
+        goal_winners = [self.label(p) for p in killer_tps
+                        if self.slot(p).get("killer_win") == "kill_goal"
+                        and p.kill_count >= self.slot(p).get("kill_goal", 3)]
+        if goal_winners:
+            return goal_winners
+        if len(alive) == 1 and killer_tps:
+            p = killer_tps[0]
+            if self.slot(p).get("killer_win", "legacy") != "kill_goal":
+                return [self.label(p)]
         if not mafia_factions and not killer_tps:
             town = [f["name"] for f in self.theme["factions"] if f["kind"] == "town"]
             return town or ["Town"]
@@ -946,7 +1037,7 @@ class Game:
             members = sum(1 for p in alive if self.slot(p)["faction"] == fac)
             if members * 2 >= len(alive):
                 return [fac]
-        if not mafia_factions and len(killer_tps) == 1 and len(alive) <= 2:
+        if not mafia_factions and len(killer_tps) == 1 and len(alive) <= 2 and self.slot(killer_tps[0]).get("killer_win", "legacy") == "legacy":
             return [self.label(killer_tps[0])]
         return None
 

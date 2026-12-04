@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import re
 import uuid
+from string import Formatter
 
 from . import catalog
 
@@ -26,6 +27,31 @@ DEFAULT_SETTINGS = {
     "reminder_hours": "24,1",     # reminders before a deadline, hours, comma separated
 }
 
+ANNOUNCEMENT_FIELDS = {"theme", "day", "alive", "majority", "deadline"}
+DEFAULT_ANNOUNCEMENTS = {"day": "", "night": ""}
+
+
+def announcement_template(text: str) -> str:
+    text = _s(text, "Announcement", 1500)
+    try:
+        for _, name, spec, conversion in Formatter().parse(text):
+            if name is not None and (name not in ANNOUNCEMENT_FIELDS or spec or conversion):
+                raise ThemeError("Use only {theme}, {day}, {alive}, {majority}, {deadline} in announcements")
+    except ValueError as e:
+        raise ThemeError(str(e)) from e
+    return text
+
+
+def render_announcement(text: str, values: dict) -> str:
+    return announcement_template(text).format_map({k: str(values.get(k, "")) for k in ANNOUNCEMENT_FIELDS})
+
+
+def whole_number(value, label, minimum=1, maximum=1000000):
+    if isinstance(value, bool) or not str(value).isdigit() or not minimum <= int(value) <= maximum:
+        raise ThemeError(f"{label} must be a whole number from {minimum} to {maximum}")
+    return int(value)
+
+
 DEFAULT_FACTIONS = [
     {"name": "Town", "kind": "town", "color": "#4caf50", "chat": False,
      "factional_kill": False, "investigates_as": "innocent"},
@@ -45,8 +71,11 @@ def new_theme(name: str = "Untitled theme") -> dict:
         "id": uuid.uuid4().hex[:12],
         "name": name,
         "description": "",
+        "visibility": "shared",
+        "owner_id": None,
         "settings": dict(DEFAULT_SETTINGS),
         "factions": copy.deepcopy(DEFAULT_FACTIONS),
+        "announcements": dict(DEFAULT_ANNOUNCEMENTS),
         "custom_roles": [],
         "slots": [],
     }
@@ -73,6 +102,11 @@ def validate(raw: dict) -> dict:
     t["id"] = _s(raw.get("id") or t["id"], "id", 40, True)
     t["name"] = _s(raw.get("name"), "Theme name", 100, True)
     t["description"] = _s(raw.get("description"), "Description", 2000)
+    visibility = raw.get("visibility", "shared")
+    if visibility not in ("shared", "private"):
+        raise ThemeError("Visibility must be shared or private")
+    t["visibility"] = visibility
+    t["owner_id"] = str(raw["owner_id"]) if raw.get("owner_id") is not None else None
 
     settings = dict(DEFAULT_SETTINGS)
     for k, v in (raw.get("settings") or {}).items():
@@ -110,6 +144,11 @@ def validate(raw: dict) -> dict:
         raise ThemeError("Reminder hours must be between 0 and 720")
     settings["reminder_hours"] = ",".join(f"{h:g}" for h in sorted(set(hrs), reverse=True))
     t["settings"] = settings
+    announcements = raw.get("announcements") or {}
+    if not isinstance(announcements, dict):
+        raise ThemeError("Announcements must be an object")
+    t["announcements"] = {phase: announcement_template(announcements.get(phase, ""))
+                          for phase in DEFAULT_ANNOUNCEMENTS}
 
     factions = []
     names = set()
@@ -184,7 +223,41 @@ def validate(raw: dict) -> dict:
             raise ThemeError(f"{label}: 'only with N+ players' must be a whole number")
         if not 0 <= mp <= 100:
             raise ThemeError(f"{label}: 'only with N+ players' must be 0-100")
+        reveal = s.get("reveal_on_death") or "inherit"
+        if reveal not in REVEAL | {"inherit"}:
+            raise ThemeError(f"{label}: invalid death reveal")
+        win = s.get("killer_win", "legacy")
+        if win not in {"legacy", "sole_survivor", "kill_goal"}:
+            raise ThemeError(f"{label}: invalid killer win condition")
+        goal = whole_number(s.get("kill_goal", 3), f"{label} kill goal")
+        actions = s.get("night_actions") or []
+        if not isinstance(actions, list):
+            raise ThemeError(f"{label}: night actions must be a list")
+        cleaned_actions, action_ids = [], set()
+        for j, action in enumerate(actions):
+            if not isinstance(action, dict):
+                raise ThemeError(f"{label}: each action must be an object")
+            aid = _s(action.get("id") or f"action_{j + 1}", "Action id", 50, True)
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", aid) or aid in action_ids or aid == "default":
+                raise ThemeError(f"{label}: action ids must be unique letters, numbers, - or _")
+            action_ids.add(aid)
+            ability = action.get("ability", "manual")
+            if ability not in catalog.AUTO_ABILITIES or ability == "none":
+                raise ThemeError(f"{label}: invalid night action ability")
+            uses = action.get("uses")
+            if uses not in (None, ""):
+                uses = whole_number(uses, "Action uses")
+            else:
+                uses = None
+            cleaned_actions.append({"id": aid, "name": _s(action.get("name"), "Action name", 60, True),
+                                    "ability": ability, "uses": uses})
+        abilities = [a["ability"] for a in cleaned_actions] or [catalog.get_role(role_key, customs)["ability"]]
+        kind = next(f["kind"] for f in factions if f["name"] == faction)
+        if win != "legacy" and (kind != "third_party" or not any(a in ("kill", "strongkill") for a in abilities)):
+            raise ThemeError(f"{label}: killer win conditions require a killing third-party slot")
         slots.append({
+            "reveal_on_death": reveal, "killer_win": win, "kill_goal": goal,
+            "night_actions": cleaned_actions,
             "min_players": mp,
             "character": _s(s.get("character"), f"{label} character name", 80, True),
             "role_key": role_key,
@@ -200,6 +273,10 @@ def validate(raw: dict) -> dict:
         raise ThemeError("Character names must be unique: " + ", ".join(sorted(dupes)))
     t["slots"] = slots
     return t
+
+
+def can_access(theme: dict, user_id: int | str) -> bool:
+    return theme.get("visibility", "shared") != "private" or str(theme.get("owner_id")) == str(user_id)
 
 
 def faction(theme: dict, name: str) -> dict:
@@ -310,7 +387,11 @@ def starter_pm(theme: dict, slot: dict) -> str:
     if "vote_weight_2" in r["traits"] or "vote_weight_3" in r["traits"] or slot.get("vote_weight") not in (None, 1):
         pass  # the bot adds the vote weight to the card itself
     lines.append("")
-    if fac["kind"] in WIN_LINES:
+    if slot.get("killer_win") == "sole_survivor":
+        lines.append("You win only when you are the sole living player.")
+    elif slot.get("killer_win") == "kill_goal":
+        lines.append(f"You win while alive after {slot.get('kill_goal', 3)} successful personal kills. Faction and host kills do not count.")
+    elif fac["kind"] in WIN_LINES:
         lines.append(WIN_LINES[fac["kind"]])
     elif "win" in r["description"].lower():
         lines.append("[GM: confirm the win condition above.]")

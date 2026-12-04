@@ -26,7 +26,8 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | `/votestats [scope]` | Each player's votes on Mafia vs not Mafia, as a table with a % on Mafia. Final vote of each day by default, or every vote cast |
 | `/claim character role note` | Claim a character, a role, or both (all optional, with autocomplete) |
 | `/unclaim` · `/claims [history]` | Withdraw a claim · show the claims board, counterclaims and history |
-| `/action target [target2] [note]` · `/unaction` | Send or cancel your night action (private), until actions close |
+| `/abilities` | See all your available actions and remaining uses privately |
+| `/action target [target2] [note] [action]` · `/unaction [action]` | Choose or cancel your one night action; a new choice replaces the old one, until actions close |
 | `/factionkill target` | Send your faction's night kill |
 | `/quit` | Ask to leave. The host is told and the sub list is pinged |
 | `/sub join` · `/sub leave` · `/sub list` | Substitute list |
@@ -46,12 +47,14 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | `/host day [ends]` | Apply the night and start the next day, optionally with a specific end time |
 | `/host night` · `/host endday [no_lynch]` · `/host lynch player` | End the day now (plurality) and start the night · end the day · force a lynch |
 | `/host actions` | List the night actions sent so far, and who's missing |
+| `/host reveal player mode` | Override a living player's death reveal: theme/slot default, role, alignment or character only |
+| `/host announcement phase [text]` | Save and privately preview opening flavor text for the next day/night transition; no immediate public post |
 | `/host kill player [cause] [at_dawn]` | Kill now, or queue the kill into tonight's deaths (it can't be blocked) |
 | `/host modkill` · `/host revive` · `/host replace player new` | Handle inactive players, mistakes and replacements |
 | `/host lock` · `/host unlock` | Manual channel lock. If auto-night is off, unlocking a day you ended by mistake reopens voting |
 | `/host end winners` · `/host transfer new_host` · `/game cancel` · `/game cleanup` | Finish, hand off, cancel, delete the game's channels and roles |
 
-**Admins**: `/mafia dashboard` (link) · `/mafia config admin_role host_role timezone` (who can edit themes and host games, and which timezone deadline times are read in; Manage Server always counts as admin).
+**Dashboard access**: the configured host role, admin role, or Manage Server can build themes and host games. `/mafia dashboard` opens it. `/mafia config admin_role host_role timezone` remains admin-only.
 
 ### How a timed game runs
 
@@ -81,7 +84,7 @@ Order each night: commute → jail/roleblock (all at once, so a blocked rolebloc
 
 All other roles are tagged **host rules** in the dashboard. Players still send actions with `/action`. The night preview lists those actions under "Needs your ruling". You apply the effects with `/host kill` etc. and DM the results yourself.
 
-**Win checks:** Town wins when no Mafia-type players and no killing third parties remain. A Mafia-type faction wins at half the living players or more with no other killers left. A lone killing third party wins at 1-on-1. Anything else (Jester, Survivor, custom wins) is the host's call with `/host end`. Auto-ending can be turned off per theme.
+**Win checks:** Town wins when no Mafia-type players and no killing third parties remain. A Mafia-type faction wins at half the living players or more with no other killers left. Killing third parties keep the existing alone/1-on-1 rule unless their character is configured for **sole survivor only** or **a personal kill total while alive**. Anything else (Jester, Survivor, custom wins) is the host's call with `/host end`. Auto-ending can be turned off per theme.
 
 ---
 
@@ -167,6 +170,26 @@ The role catalog is generated from `tools/`: `python tools/make_catalog.py tools
 4. Set "Only with N+ players" on optional slots. The bar at the bottom shows the player counts the theme supports.
 5. Under **Deadlines**, set the day length, the night action deadline, an optional clock time and reminders.
 6. Save, then run `/game new` in Discord.
+
+### Moderator controls
+
+Open **Death reveal, night actions & killer win** under a character:
+
+- **Death reveal** overrides the theme for that character. Character only hides both role and faction; other deaths can still reveal normally. `/host reveal` can change a living player's override during a game. Flips, status, public vote stats and dead-role claim checks respect the effective reveal. A published death reveal cannot be retracted. An open setup can already have disclosed the roster.
+- **Available night actions** is a menu: for example, unlimited Jailkeeper plus a one-off investigation and a five-use protection. Adding the first extra action preserves the role's original action. Each named action has its own use pool; blank means unlimited. Players choose **only one action per night**, using `/action action:` autocomplete, and can see all choices with `/abilities`. Selecting another action replaces the queued choice without spending either use. Carrying the faction kill also uses that player's nightly choice. The chosen personal action spends one use when the host applies the night, even if blocked or unsuccessful; previews and cancellations spend none. Existing single-action roles and 1/2/3-shot modifiers remain compatible. Action usage follows the character through replacements and restarts. An empty menu restores the role's default action.
+- **Killing third-party wins** can require being the sole living player, or reaching a specified number of successful personal kills while still alive. The kill-total mode replaces the survival/parity rule. Protected or blocked attempts, host kills and faction kills do not count; a bodyguard killed instead of the intended target does count. A victim is credited to the first lethal personal action in resolution order, so duplicate attacks do not double-count. Kills follow redirects and persist through replacement/restart. The host retains the usual auto-end toggle and manual `/host end` control.
+
+### Day and night announcement workshop
+
+At the bottom of the builder, write and preview reusable opening text for day and night. Supported placeholders are `{theme}`, `{day}`, `{alive}`, `{majority}` and `{deadline}`; `{{` and `}}` print literal braces. Previews use labeled sample values and do not post to Discord. Saving keeps the templates in the theme; the bot inserts the actual phase values when that phase starts, including Day 1/Night 0. Automatic death announcements, voting instructions and deadlines are always retained.
+
+For a specific running-game phase, `/host announcement phase:day text:...` privately previews and saves a one-time draft for the next day transition; choose `night` for the next night. An empty draft suppresses flavor text for that transition. These drafts survive restarts and are consumed once, after which the theme template applies again. Live draft previews use the current alive count; final counts/deadlines are filled at transition. Announcement templates cannot reference roles, factions or arbitrary objects, and custom text cannot ping Discord users or roles.
+
+### Private designs
+
+Set **Design visibility → Private — only me** to hide a new design from every other runner, including dashboard admins. Ownership comes from the logged-in creator, not submitted form data. Other runners cannot list, retrieve, edit, delete or start a private theme by guessing its id; it is also omitted from their Discord theme autocomplete and recent-games list. A private game's host controls and unrevealed roster/stats are not exposed through another runner's admin access. The game's own public roster, claims and endgame reveal still follow its gameplay settings.
+
+Shared designs remain collaborative, but only their creator can change visibility. Older themes without a recorded creator remain shared; use **Make my own copy**, save that copy and mark it private. Existing games keep their original theme snapshot; changing a saved design's visibility cannot retract details already published or change another existing game's access policy. This is app-level privacy, not protection from someone with direct server/database access.
 
 ---
 
