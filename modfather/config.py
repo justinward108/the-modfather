@@ -32,3 +32,5 @@ DEV_GUILD_ID = int(os.environ["DEV_GUILD_ID"]) if os.environ.get("DEV_GUILD_ID")
 TEXT_VOTES = os.environ.get("TEXT_VOTES", "true").lower() in ("1", "true", "yes")
 # Timezone used to read hosts' deadline times until a server sets its own with /mafia config.
 DEFAULT_TIMEZONE = os.environ.get("DEFAULT_TIMEZONE", "UTC")
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini")

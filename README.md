@@ -182,6 +182,16 @@ The role catalog is generated from `tools/`: `python tools/make_catalog.py tools
 5. Under **Deadlines**, set the day length, the night action deadline, an optional clock time and reminders.
 6. Save, then run `/game new` in Discord.
 
+### Generate a theme from a description
+
+In the dashboard, choose **Generate with AI**, enter **5–30 players**, and describe the setting, difficulty and mechanics you want. For example: “A beginner-friendly spaceship mystery for 9 players, with investigation, protection and mostly simple roles.” The generator opens an editable, private, unsaved draft containing exactly that many characters, faction assignments, automated action menus and use limits, role PMs, and day/night announcements. Only one action per player per night is allowed, including carrying the shared faction kill.
+
+Review the GM balance notes and every role before saving. Generation checks the theme structure and supported actions; it does not guarantee balance or that the prose perfectly matches the mechanics. Unsupported requests are called out in the private review notes. The public setup stays secret. Nothing is posted to Discord or added to saved themes until you save the draft and explicitly create a game.
+
+The server owner enables this by adding `OPENAI_API_KEY` to `/opt/modfather/app/.env` and restarting the bot. `OPENAI_MODEL` defaults to `gpt-4.1-mini` and can be changed to another model supporting the Responses API and structured JSON output. Keep the key on the server; never paste it into Discord or commit it. The API uses the configured OpenAI account's credits. Only the entered description and player count are sent, together with the app's mechanics instructions; existing games, private designs, Discord identities and player notes are not sent. Requests use `store: false`. The integration follows the [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create).
+
+Generation allows one request per minute per runner/server and two simultaneous requests across the bot. It times out after 150 seconds, does not retry paid requests automatically, and leaves existing saved designs untouched if the provider refuses, fails, or returns an invalid draft. The rest of the dashboard works without an API key.
+
 ### Moderator controls
 
 In **Custom roles**, use **+ Add night action** to build a reusable action menu: give each action a name, choose its effect (Roleblock, Kill, Protect, Jail, an investigation, etc.), and set an optional use limit. Those effects use the normal automatic resolver; only **Host resolves by hand** requires a manual ruling. Every character assigned that role inherits the menu, with separate use pools for each character. Existing custom roles with a single default ability continue working. A character-specific action menu takes precedence over the custom role’s defaults. Players still choose only one action per night, even when their custom role has several available effects.

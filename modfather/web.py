@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 import aiohttp
 from aiohttp import web
 
-from . import catalog, config, themes
+from . import catalog, config, themes, generator
 
 log = logging.getLogger("modfather.web")
 STATIC = Path(__file__).parent / "static"
@@ -83,6 +83,26 @@ def make_app(store, access) -> web.Application:
             return web.json_response({"error": str(e)}, status=400)
 
     app = web.Application(middlewares=[guard], client_max_size=2 * 1024 * 1024)
+    generation_busy = set()
+    generation_last = {}
+
+    async def generate_theme(request):
+        gid = await require_guild(request)
+        uid = current_user(request)["id"]
+        count, description = generator.inputs(await read_json(request))
+        key = (gid, uid)
+        if key in generation_busy or time.monotonic() - generation_last.get(key, -1000) < 60:
+            return web.json_response({"error": "Please wait a minute between theme generations."}, status=429)
+        if len(generation_busy) >= 2:
+            return web.json_response({"error": "The generator is busy. Please try again shortly."}, status=429)
+        generation_busy.add(key)
+        generation_last[key] = time.monotonic()
+        try:
+            return web.json_response(await generator.generate(count, description))
+        except generator.GenerationError as error:
+            return web.json_response({"error": str(error)}, status=503)
+        finally:
+            generation_busy.discard(key)
 
     async def require_guild(request) -> int:
         user = current_user(request)
@@ -256,6 +276,7 @@ def make_app(store, access) -> web.Application:
     app.router.add_post("/api/announcement-preview", announcement_preview)
     app.router.add_post("/api/starter-pms", starter_pms)
     app.router.add_get("/api/guilds/{gid}/themes", list_themes)
+    app.router.add_post("/api/guilds/{gid}/generate-theme", generate_theme)
     app.router.add_post("/api/guilds/{gid}/themes", create_theme)
     app.router.add_get("/api/guilds/{gid}/themes/{tid}", get_theme)
     app.router.add_put("/api/guilds/{gid}/themes/{tid}", put_theme)
