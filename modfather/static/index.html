@@ -104,7 +104,7 @@ const $ = (s, el=document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const S = {user:null, guilds:[], gid:null, themes:[], theme:null, saved:null, catalog:null,
            view:"themes", games:[], msg:null, preview:null, picker:null,
-           generation:{players:9, description:"", busy:false, error:null}};
+           generation:{players:9, description:"", factions:[], required_roles:[], busy:false, error:null}};
 
 async function api(path, opts={}) {
   const r = await fetch(path, {credentials:"same-origin", ...opts,
@@ -172,6 +172,18 @@ function renderMain() {
       <p>Describe the setting and the kind of game you want. AI will draft characters, roles, actions, private role messages and day/night announcements for you to edit.</p>
       <div class="field"><label for="genPlayers">Number of players</label><input id="genPlayers" type="number" min="5" max="30" step="1" value="${g.players}" ${g.busy?"disabled":""}></div>
       <div class="field"><label for="genDescription">What kind of game?</label><textarea id="genDescription" rows="6" maxlength="2000" ${g.busy?"disabled":""} placeholder="A beginner-friendly mystery aboard a spaceship for 9 players, with a small Mafia team, a detective and a doctor. Keep most roles simple.">${esc(g.description)}</textarea></div>
+      <fieldset ${g.busy?"disabled":""}><legend>Factions (optional)</legend>
+        ${["Town","Mafia","Third Party"].map(f=>`<label style="display:inline-block;margin:8px 16px 8px 0"><input type="checkbox" data-genfaction="${f}" ${g.factions.includes(f)?"checked":""}> ${f}</label>`).join("")}
+        <p>Leave blank for AI choice, or choose Town and at least one opposing faction. Every selected faction will have players. Third Party adds independent killers.</p>
+      </fieldset>
+      <fieldset ${g.busy?"disabled":""}><legend>Must-have roles (optional)</legend>
+        <p>Add one row for each player role you want. Add the same role again for multiple copies. AI fills the remaining seats.</p>
+        ${g.required_roles.map((r,i)=>`<div class="settings" style="margin-bottom:12px">
+          <div class="field"><label for="genRole${i}">Role ${i+1}</label><select id="genRole${i}" data-genrole="${i}">${S.catalog.roles.filter(r=>r.ability!=="manual").map(role=>`<option value="${esc(role.key)}" ${r.role_key===role.key?"selected":""}>${esc(role.name)}</option>`).join("")}</select></div>
+          <div class="field"><label for="genRoleFaction${i}">Faction</label><select id="genRoleFaction${i}" data-genrolefaction="${i}"><option value="">Let AI choose</option>${["Town","Mafia","Third Party"].map(f=>`<option value="${f}" ${r.faction===f?"selected":""}>${f}</option>`).join("")}</select></div>
+          <button data-genremove="${i}">Remove role ${i+1}</button></div>`).join("")}
+        <button id="genAddRole" ${g.required_roles.length>=g.players?"disabled":""}>+ Add must-have role</button>
+      </fieldset>
       <p>Your description is sent to OpenAI using the server's API account. Each generation uses that account's API credit. Existing games and private designs are not sent.</p>
       <p>The draft starts private and unsaved. Review its roles and balance before saving or running a game.</p>
       ${g.error?`<div class="msg bad" role="alert">${esc(g.error)}</div>`:""}
@@ -470,6 +482,8 @@ document.addEventListener("toggle", e => {
 
 document.addEventListener("input", e => {
   const el = e.target, t = S.theme;
+  if (el.id === "genDescription") { S.generation.description = el.value; return; }
+  if (el.id === "genPlayers") { S.generation.players = Number(el.value); return; }
   if (el.id === "pq") { S.picker.q = el.value; const pos = el.selectionStart; renderPicker(); const n = $("#pq"); n.focus(); n.setSelectionRange(pos,pos); return; }
   if (!t) return;
   if (el.dataset.a) { const [i,j,k] = el.dataset.a.split(":"); const s=t.slots[+i];
@@ -493,6 +507,11 @@ document.addEventListener("input", e => {
 
 document.addEventListener("change", async e => {
   const el = e.target, t = S.theme;
+  if (el.dataset.genfaction) {
+    S.generation.factions = [...document.querySelectorAll('[data-genfaction]:checked')].map(e=>e.dataset.genfaction); return;
+  }
+  if (el.dataset.genrole !== undefined) { S.generation.required_roles[+el.dataset.genrole].role_key=el.value; return; }
+  if (el.dataset.genrolefaction !== undefined) { S.generation.required_roles[+el.dataset.genrolefaction].faction=el.value||null; return; }
   if (el.id === "guild") { if (dirty() && !confirm("Discard unsaved changes?")) { el.value = S.gid; return; }
     S.gid = el.value; localStorage.setItem("gid", S.gid); S.theme = null; S.view = "themes"; await loadThemes(); render(); return; }
   if (el.id === "ptag") { S.picker.tag = el.value; renderPicker(); return; }
@@ -510,6 +529,14 @@ document.addEventListener("change", async e => {
 document.addEventListener("click", async e => {
   const b = e.target.closest("button, #mbg"); if (!b) return;
   const t = S.theme, d = b.dataset;
+  if (b.id === "genAddRole") {
+    if (S.generation.busy) return;
+    S.generation.required_roles.push({role_key:"vanilla_townie", faction:null}); renderMain(); return;
+  }
+  if (d.genremove !== undefined) {
+    if (S.generation.busy) return;
+    S.generation.required_roles.splice(+d.genremove,1); renderMain(); return;
+  }
   if (b.id === "generateTheme") {
     if (dirty() && !confirm("Discard unsaved changes?")) return;
     S.theme = null; S.saved = null; S.view = "generate"; S.msg = null; render(); return;
@@ -521,10 +548,14 @@ document.addEventListener("click", async e => {
     if (!Number.isInteger(g.players) || g.players<5 || g.players>30 || !g.description) {
       g.error = "Enter 5–30 players and a description of the game you want."; renderMain(); return;
     }
+    if (g.factions.length && (!g.factions.includes("Town") || g.factions.length<2)) {
+      g.error="Choose Town and at least one opposing faction, or leave factions blank."; renderMain(); return;
+    }
+    if (g.required_roles.length>g.players) { g.error="Must-have roles cannot exceed the number of players."; renderMain(); return; }
     const gid = S.gid;
     g.busy = true; g.error = null; renderMain();
     try {
-      const result = await api(`/api/guilds/${gid}/generate-theme`, {method:"POST", body:JSON.stringify({players:g.players, description:g.description})});
+      const result = await api(`/api/guilds/${gid}/generate-theme`, {method:"POST", body:JSON.stringify({players:g.players, description:g.description, factions:g.factions, required_roles:g.required_roles})});
       if (S.gid !== gid || S.view !== "generate") return;
       S.theme = result.theme; S.saved = "{}"; S.view = "themes";
       S.msg = {kind:"ok", text:"AI draft — review before saving. GM notes: " + result.review_notes};
