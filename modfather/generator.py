@@ -152,6 +152,10 @@ async def request_ai(count, description, factions=None, required_roles=None):
     payload = {"model": config.OPENAI_MODEL, "store": False, "max_output_tokens": 16000,
                "instructions": prompt, "input": json.dumps(preferences),
                "text": {"format": {"type": "json_schema", "name": "mafia_theme", "strict": True, "schema": schema}}}
+    return await exchange(payload)
+
+
+async def exchange(payload):
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=150)) as session:
             async with session.post("https://api.openai.com/v1/responses", json=payload,
@@ -172,3 +176,80 @@ async def generate(count, description, factions=None, required_roles=None):
     if not config.OPENAI_API_KEY:
         raise GenerationError("AI generation needs OPENAI_API_KEY configured on the server. Ask the server owner to enable it.")
     return build_draft(await request_ai(count, description, factions, required_roles), count, factions, required_roles)
+
+
+REVISION_SCHEMA = obj({"review_notes": TEXT, "changes": {"type": "array", "items": obj({
+    "op": {"type": "string", "enum": ["add", "replace", "remove"]}, "path": TEXT, "value_json": TEXT})}})
+EDITABLE = {"name", "description", "settings", "factions", "custom_roles", "slots", "announcements"}
+
+
+def apply_revision(source, result):
+    """Apply bounded JSON Pointer edits to a copy; identity and privacy cannot be edited by AI."""
+    try:
+        draft = copy.deepcopy(source)
+        changes = result["changes"]
+        if not isinstance(changes, list) or not 1 <= len(changes) <= 200:
+            raise ValueError("Expected 1–200 edits")
+        for change in changes:
+            path = change["path"]
+            if not isinstance(path, str) or not path.startswith("/"):
+                raise ValueError("Invalid path")
+            parts = [p.replace("~1", "/").replace("~0", "~") for p in path[1:].split("/")]
+            if parts[0] not in EDITABLE:
+                raise ValueError("Protected field")
+            parent = draft
+            for part in parts[:-1]:
+                parent = parent[int(part)] if isinstance(parent, list) else parent[part]
+            key = parts[-1]
+            op = change["op"]
+            value = json.loads(change["value_json"]) if op != "remove" else None
+            if isinstance(parent, list):
+                index = len(parent) if key == "-" and op == "add" else int(key)
+                if index < 0 or index > len(parent) or (op != "add" and index == len(parent)):
+                    raise ValueError("Invalid list position")
+                if op == "add": parent.insert(index, value)
+                elif op == "replace": parent[index] = value
+                elif op == "remove": parent.pop(index)
+                else: raise ValueError("Invalid edit")
+            elif isinstance(parent, dict):
+                if op in ("replace", "remove") and key not in parent:
+                    raise ValueError("Missing field")
+                if op in ("add", "replace"): parent[key] = value
+                elif op == "remove": del parent[key]
+                else: raise ValueError("Invalid edit")
+            else:
+                raise ValueError("Invalid parent")
+        draft = themes.validate(draft)
+        if not 5 <= len(draft["slots"]) <= 30 or not themes.supported_counts(draft):
+            raise ValueError("No valid player count")
+        for field in ("id", "owner_id", "visibility"):
+            draft[field] = source.get(field)
+        return {"theme": draft, "review_notes": themes._s(result["review_notes"], "Review notes", 4000, True)}
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
+        raise GenerationError("The AI revision did not pass the theme checks. Your original draft is unchanged. Try a more specific request.") from error
+
+
+async def revise(source, instructions):
+    if not config.OPENAI_API_KEY:
+        raise GenerationError("AI revision needs OPENAI_API_KEY configured on the server.")
+    prompt = (
+        "Revise this private Mafia theme according to the GM's request. Return only targeted JSON Pointer "
+        "changes (add/replace/remove), preserving ALL unrelated design details. value_json is the JSON-encoded "
+        "new value, or 'null' for remove. Array edits are sequential; use /- to append. "
+        "Do not edit id, owner_id or visibility. Do not publish a roster or disclose roles in public "
+        "description/announcements. Keep 5–30 unique characters and at least one supported player count. "
+        "Use existing catalog role keys or define custom_roles with custom_ keys, name, description, "
+        "ability, traits and night_actions. Do not invent catalog keys. Action objects have id, name, "
+        "ability, uses (positive integer or null=unlimited). A player chooses ONE action per night "
+        "including carrying a shared faction kill. No unsupported mechanics; explain limitations "
+        "and balance concerns in private review_notes. Update role PMs to match altered mechanics. "
+        "Announcement placeholders: {theme}, {day}, {alive}, {majority}, {deadline}. "
+        "Keep existing factions unless a change is requested. Theme settings and slot field names "
+        "are illustrated in the source theme. Never claim guaranteed balance. "
+        f"Supported actions: {json.dumps(catalog.AUTO_ABILITIES)}. "
+        f"Catalog roles: {json.dumps([{k: r.get(k) for k in ('key', 'name', 'ability', 'traits')} for r in catalog.mu_roles()])}"
+    )
+    payload = {"model": config.OPENAI_MODEL, "store": False, "max_output_tokens": 16000,
+               "instructions": prompt, "input": json.dumps({"theme": source, "request": instructions}),
+               "text": {"format": {"type": "json_schema", "name": "theme_revision", "strict": True, "schema": REVISION_SCHEMA}}}
+    return apply_revision(source, await exchange(payload))

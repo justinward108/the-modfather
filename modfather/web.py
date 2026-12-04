@@ -89,7 +89,25 @@ def make_app(store, access) -> web.Application:
     async def generate_theme(request):
         gid = await require_guild(request)
         uid = current_user(request)["id"]
-        count, description, factions, required_roles = generator.inputs(await read_json(request))
+        body = await read_json(request)
+        revision = request.path.endswith("/revise-theme")
+        if revision:
+            if not isinstance(body, dict) or not isinstance(body.get("theme"), dict):
+                raise themes.ThemeError("Open a theme and describe your changes.")
+            source = themes.validate(body["theme"])
+            instructions = themes._s(body.get("instructions"), "Revision request", 2000, True)
+            if body["theme"].get("id"):
+                existing = await store.get_theme(gid, source["id"])
+                if not existing or not themes.can_access(existing, uid):
+                    raise web.HTTPNotFound()
+                source["owner_id"] = existing.get("owner_id")
+                if str(existing.get("owner_id")) != str(uid):
+                    source["visibility"] = existing.get("visibility", "shared")
+            else:
+                source["id"] = None
+                source["owner_id"] = str(uid)
+        else:
+            count, description, factions, required_roles = generator.inputs(body)
         key = (gid, uid)
         if key in generation_busy or time.monotonic() - generation_last.get(key, -1000) < 60:
             return web.json_response({"error": "Please wait a minute between theme generations."}, status=429)
@@ -98,6 +116,8 @@ def make_app(store, access) -> web.Application:
         generation_busy.add(key)
         generation_last[key] = time.monotonic()
         try:
+            if revision:
+                return web.json_response(await generator.revise(source, instructions))
             return web.json_response(await generator.generate(count, description, factions, required_roles))
         except generator.GenerationError as error:
             return web.json_response({"error": str(error)}, status=503)
@@ -277,6 +297,7 @@ def make_app(store, access) -> web.Application:
     app.router.add_post("/api/starter-pms", starter_pms)
     app.router.add_get("/api/guilds/{gid}/themes", list_themes)
     app.router.add_post("/api/guilds/{gid}/generate-theme", generate_theme)
+    app.router.add_post("/api/guilds/{gid}/revise-theme", generate_theme)
     app.router.add_post("/api/guilds/{gid}/themes", create_theme)
     app.router.add_get("/api/guilds/{gid}/themes/{tid}", get_theme)
     app.router.add_put("/api/guilds/{gid}/themes/{tid}", put_theme)
