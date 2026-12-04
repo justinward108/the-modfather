@@ -104,7 +104,8 @@ const $ = (s, el=document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const S = {user:null, guilds:[], gid:null, themes:[], theme:null, saved:null, catalog:null,
            view:"themes", games:[], msg:null, preview:null, picker:null,
-           generation:{players:9, description:"", factions:[], required_roles:[], busy:false, error:null}};
+           generation:{players:9, description:"", factions:[], required_roles:[], busy:false, error:null},
+           revision:{text:"", busy:false, error:null}, revisionUndo:null};
 
 async function api(path, opts={}) {
   const r = await fetch(path, {credentials:"same-origin", ...opts,
@@ -195,14 +196,26 @@ function renderMain() {
   if (!S.theme) { m.innerHTML = msg + `<div class="center"><h2>Pick a theme or start a new one</h2><p style="color:var(--mute)">A theme is a list of characters, each with a role and a faction.</p></div>`; return; }
   const t = S.theme;
   m.innerHTML = msg + `
+  <div class="card"><h2>Manage this theme <span class="pill">${t.id?"Saved theme":"Unsaved draft"}</span></h2>
+    <div class="field"><label for="themeVisibility">Who can see this design?</label><select id="themeVisibility" data-visibility="true" ${t.owner_id && String(t.owner_id)!==String(S.user.id)?"disabled":""}>
+      <option value="private" ${t.visibility==="private"?"selected":""}>Private — only me</option>
+      <option value="shared" ${t.visibility!=="private"?"selected":""}>Shared — this server’s game runners</option></select>
+      <small>This controls access to the design. Players never see the hidden role roster. Choose an option, then save.</small></div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px"><button class="primary" id="saveTop">${t.id?"Save changes":"Save theme"}</button>
+      <button id="deleteTop" style="color:var(--bad)">${t.id?"Delete theme":"Discard draft"}</button>
+      <button id="copyTheme">Make my own copy</button></div>
+    ${t.owner_id && String(t.owner_id)!==String(S.user.id)?"<p>Only the creator can change visibility. Make your own copy to choose its visibility.</p>":""}
+  </div>
+  <div class="card"><h2>Update with AI</h2><p>Describe what to change. AI edits this draft, including your unsaved changes. Review the result, then save it. Saved games already running are unaffected.</p>
+    <p>This sends the current design and your request to OpenAI using the server’s API account, including private role details. Each revision uses API credit.</p>
+    <div class="field"><label for="revisionText">What would you like to change?</label><textarea id="revisionText" rows="3" maxlength="2000" ${S.revision.busy?"disabled":""} placeholder="Keep the characters, but replace the Town Doctor with a two-use Jailkeeper and update their role message.">${esc(S.revision.text)}</textarea></div>
+    ${S.revision.error?`<div class="msg bad" role="alert">${esc(S.revision.error)}</div>`:""}
+    <button id="reviseTheme" ${S.revision.busy?"disabled":""}>${S.revision.busy?"Updating draft…":"Update draft with AI"}</button>
+    ${S.revisionUndo?.target===t?'<button id="undoRevision">Undo AI update</button>':""}
+    <span role="status">${S.revision.busy?"This can take a couple of minutes.":""}</span></div>
   <div class="card"><div class="grid2">
     <div class="field"><label>Theme name</label><input data-k="name" value="${esc(t.name)}" maxlength="100"></div>
     <div class="field"><label>Description (shown on the signup post)</label><input data-k="description" value="${esc(t.description)}" maxlength="2000"></div>
-    <div class="field"><label>Design visibility</label><select data-visibility="true" ${t.owner_id && String(t.owner_id)!==String(S.user.id)?"disabled":""}>
-      <option value="shared" ${t.visibility!=="private"?"selected":""}>Shared with this server’s game runners</option>
-      <option value="private" ${t.visibility==="private"?"selected":""}>Private — only me</option></select>
-      <small>Private designs are hidden from other runners, including dashboard admins. Existing games and open rosters may already have made details public. For an older unowned theme, make your own copy first.</small>
-      <button id="copyTheme">Make my own copy</button></div>
   </div></div>
   ${slotsHTML()}
   ${factionsHTML()}
@@ -483,6 +496,7 @@ document.addEventListener("toggle", e => {
 document.addEventListener("input", e => {
   const el = e.target, t = S.theme;
   if (el.id === "genDescription") { S.generation.description = el.value; return; }
+  if (el.id === "revisionText") { S.revision.text=el.value; return; }
   if (el.id === "genPlayers") { S.generation.players = Number(el.value); return; }
   if (el.id === "pq") { S.picker.q = el.value; const pos = el.selectionStart; renderPicker(); const n = $("#pq"); n.focus(); n.setSelectionRange(pos,pos); return; }
   if (!t) return;
@@ -517,7 +531,7 @@ document.addEventListener("change", async e => {
   if (el.id === "ptag") { S.picker.tag = el.value; renderPicker(); return; }
   if (el.id === "pauto") { S.picker.autoOnly = el.checked; renderPicker(); return; }
   if (!t) return;
-  if (el.dataset.visibility) { t.visibility = el.value; changed(); }
+  if (el.dataset.visibility) { t.visibility = el.value; changed(true); }
   else if (el.dataset.addmod && el.value) { const i = +el.dataset.addmod; t.slots[i].modifiers = [...(t.slots[i].modifiers||[]), el.value]; changed(true); }
   else if (el.dataset.s && el.tagName === "SELECT") { const [i,k] = el.dataset.s.split(":"); t.slots[+i][k] = el.value; changed(true); }
   else if (el.dataset.f && (el.type === "checkbox" || el.tagName === "SELECT")) { const [i,k] = el.dataset.f.split(":"); t.factions[+i][k] = coerce(el); changed(true); }
@@ -529,6 +543,30 @@ document.addEventListener("change", async e => {
 document.addEventListener("click", async e => {
   const b = e.target.closest("button, #mbg"); if (!b) return;
   const t = S.theme, d = b.dataset;
+  if (b.id === "saveTop") { await save(); return; }
+  if (b.id === "deleteTop") { $("#delTheme").click(); return; }
+  if (b.id === "undoRevision" && S.revisionUndo?.target===t) {
+    if (!confirm("Undo the AI update and any edits made since it?")) return;
+    S.theme=S.revisionUndo.before; S.revisionUndo=null; S.msg={kind:"ok",text:"AI update undone. Save to keep this version."}; render(); changed(); return;
+  }
+  if (b.id === "reviseTheme") {
+    if (S.revision.busy) return;
+    const instructions=$("#revisionText").value.trim();
+    if (!instructions) { S.revision.error="Describe the changes you want."; renderMain(); return; }
+    const before=JSON.parse(JSON.stringify(t)), snapshot=JSON.stringify(t), gid=S.gid;
+    S.revision.busy=true; S.revision.error=null; renderMain();
+    try {
+      const result=await api(`/api/guilds/${gid}/revise-theme`,{method:"POST",body:JSON.stringify({theme:before,instructions})});
+      if (S.theme!==t || S.gid!==gid || JSON.stringify(t)!==snapshot) {
+        S.revision.error="The draft changed while AI was working. Your current edits were kept; request the update again."; return;
+      }
+      S.theme=result.theme; S.revisionUndo={before,target:S.theme};
+      S.msg={kind:"ok",text:"AI update ready — review and save. GM notes: "+result.review_notes};
+      render(); changed();
+    } catch(error) { S.revision.error=error.message; }
+    finally { S.revision.busy=false; if (S.theme && S.view==="themes") renderMain(); }
+    return;
+  }
   if (b.id === "genAddRole") {
     if (S.generation.busy) return;
     S.generation.required_roles.push({role_key:"vanilla_townie", faction:null}); renderMain(); return;

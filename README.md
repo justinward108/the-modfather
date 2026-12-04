@@ -198,6 +198,10 @@ Generation allows one request per minute per runner/server and two simultaneous 
 
 ### Moderator controls
 
+At the top of an open theme, **Manage this theme** contains **Who can see this design?**, **Save theme / Save changes**, and **Delete theme / Discard draft**. Select **Private — only me** or **Shared — this server’s game runners**, then save. Only the creator can change a saved design's visibility; other runners can make their own copy. Deleting a saved design asks for confirmation and does not change games already created from it.
+
+**Update with AI** revises the current theme, including unsaved edits, from a follow-up request. It sends that design's private details and the request to OpenAI using the server API account. The AI applies targeted changes, which are validated before appearing as an unsaved draft. Review and explicitly save to keep them. **Undo AI update** restores the version before the latest revision (and discards edits made since that revision). Existing saved designs and running games are untouched until the appropriate explicit save/game operation. AI cannot change a theme's identity, owner or visibility. Revisions share generation's cooldown, concurrency limits and timeout.
+
 In **Custom roles**, use **+ Add night action** to build a reusable action menu: give each action a name, choose its effect (Roleblock, Kill, Protect, Jail, an investigation, etc.), and set an optional use limit. Those effects use the normal automatic resolver; only **Host resolves by hand** requires a manual ruling. Every character assigned that role inherits the menu, with separate use pools for each character. Existing custom roles with a single default ability continue working. A character-specific action menu takes precedence over the custom role’s defaults. Players still choose only one action per night, even when their custom role has several available effects.
 
 Open **Death reveal, night actions & killer win** under a character:
