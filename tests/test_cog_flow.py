@@ -259,8 +259,8 @@ async def test_full_game_flow(world):
     artie, carm, furio = by_char(g, "Artie"), by_char(g, "Carmela"), by_char(g, "Furio")
     M = lambda p: w.guild.members[p.user_id]  # noqa: E731
     c1 = await run(cog.claim_cmd, cog, I(w, M(melfi)), character="Melfi")
-    assert "Melfi → Doctor" in c1.said()
-    c2 = await run(cog.claim_cmd, cog, I(w, M(tony)), role="Doctor")
+    assert "Melfi" in c1.said() and "Doctor" not in c1.said()
+    c2 = await run(cog.claim_cmd, cog, I(w, M(tony)), character="Melfi", role="Doctor")
     assert "⚔️" in c2.said() and "Melfi" in c2.said()
     board = await run(cog.claims_cmd, cog, I(w, M(artie)))
     assert "Counterclaims" in board.said()

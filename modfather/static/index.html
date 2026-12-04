@@ -209,14 +209,15 @@ function pmEditor(s, i, r) {
 }
 function slotControls(s, i) {
   const select = (key, options, current) => `<select aria-label="${key}" data-s="${i}:${key}">${options.map(([v,l]) => `<option value="${v}" ${v===current?"selected":""}>${esc(l)}</option>`).join("")}</select>`;
-  const actions = s.night_actions || [];
+  const inherited = role(s.role_key)?.night_actions || [];
+  const actions = s.night_actions?.length ? s.night_actions : inherited;
   return `<details class="slot-controls" data-controls="${i}" ${S.openControls?.has(i)?"open":""} style="margin:8px 0"><summary>Death reveal, night actions & killer win</summary>
     <div class="settings" style="margin:12px 0">
     <div class="field"><label>Death reveal for this character</label>${select("reveal_on_death", [["inherit","Use theme setting"],["role","Character, role & faction"],["alignment","Character & faction"],["none","Character only — hide role & faction"]], s.reveal_on_death||"inherit")}</div>
     <div class="field"><label>Killing third-party win condition</label>${select("killer_win", [["legacy","Existing rule: alone or 1-on-1"],["sole_survivor","Sole survivor only"],["kill_goal","Reach a personal kill total while alive"]], s.killer_win||"legacy")}</div>
     <div class="field"><label>Personal kills required (kill-total mode)</label><input aria-label="Kill goal" type="number" min="1" max="1000000" data-s="${i}:kill_goal" value="${s.kill_goal??3}"></div></div>
     <h3>Available night actions</h3><p>Choose <b>one action per night</b>. Each has its own use pool. Blank uses = unlimited; 1 = one-off, 2 = twice, or enter another whole number. Uses are spent when the host applies the night, even if blocked.</p>
-    <p>${actions.length ? "This menu replaces the role’s single default action. Include every ability the player should retain." : "Currently uses the role’s default ability and shot modifiers. Adding an action keeps that ability in the menu."}</p>
+    <p>${s.night_actions?.length ? "This menu replaces the role’s single default action. Include every ability the player should retain." : (inherited.length ? "Inherited from the custom role. Editing here makes a separate menu for this character." : "Currently uses the role’s default ability and shot modifiers. Adding an action keeps that ability in the menu.")}</p>
     ${actions.map((a,j) => `<div class="grid2" style="margin-bottom:10px;border-bottom:1px solid var(--line)">
       <div class="field"><label>Action name</label><input maxlength="60" data-a="${i}:${j}:name" value="${esc(a.name)}"></div>
       <div class="field"><label>Ability</label><select data-a="${i}:${j}:ability">${Object.entries(S.catalog.abilities).filter(([k])=>k!=="none").map(([k,v])=>`<option value="${k}" ${a.ability===k?"selected":""}>${esc(v)}</option>`).join("")}</select></div>
@@ -300,7 +301,7 @@ function factionsHTML() {
     <td><select data-f="${i}:kind">${["town","mafia","third_party"].map(k => `<option value="${k}" ${f.kind===k?"selected":""}>${k.replace("_"," ")}</option>`).join("")}</select></td>
     <td><input type="color" data-f="${i}:color" value="${esc(f.color)}" style="width:46px;padding:2px"></td>
     <td><select data-f="${i}:investigates_as"><option ${f.investigates_as==="innocent"?"selected":""}>innocent</option><option ${f.investigates_as==="guilty"?"selected":""}>guilty</option></select></td>
-    <td class="chk"><input type="checkbox" data-f="${i}:chat" ${f.chat?"checked":""}></td>
+    <td class="chk"><input type="checkbox" aria-label="Faction chat is automatic for non-Town factions" disabled ${f.kind!=="town"?"checked":""}></td>
     <td><input type="checkbox" data-f="${i}:factional_kill" ${f.factional_kill?"checked":""}></td>
     <td><button class="ghost" data-delfac="${i}" style="color:var(--bad)">✕</button></td></tr>`).join("");
   return `<div class="card"><h2>Factions<span class="sp"></span><button id="addFac">+ Add faction</button></h2>
@@ -309,15 +310,22 @@ function factionsHTML() {
 }
 
 function customHTML() {
-  const t = S.theme;
-  const ab = S.catalog.abilities;
-  const rows = t.custom_roles.map((r, i) => `<tr>
-    <td><input data-c="${i}:name" value="${esc(r.name)}" maxlength="60"></td>
-    <td><select data-c="${i}:ability">${Object.entries(ab).map(([k,v]) => `<option value="${k}" ${r.ability===k?"selected":""}>${esc(v)}</option>`).join("")}</select></td>
-    <td style="width:45%"><textarea rows="2" data-c="${i}:description" maxlength="1500" placeholder="Role description / PM text">${esc(r.description)}</textarea></td>
-    <td><button class="ghost" data-delcustom="${i}" style="color:var(--bad)">✕</button></td></tr>`).join("");
+  const ab=S.catalog.abilities;
   return `<div class="card"><h2>Custom roles<span class="sp"></span><button id="addCustom">+ New custom role</button></h2>
-    ${t.custom_roles.length ? `<table><thead><tr><th>Name</th><th>What the bot does at night</th><th>Description</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<div style="color:var(--mute);font-size:13px">Make a role that isn't on the Mafia Universe list. Pick “Host resolves by hand” for anything the bot can't automate. Custom roles show up at the top of the role picker.</div>`}</div>`;
+    <p>Build an action menu for each role. Choose Roleblock, Kill, Protect, Jail, investigations and more; these use the automatic night resolver. Each player chooses <b>one action per night</b>. Blank uses means unlimited; enter 1 for a one-off, 2 for twice, or another number. Each character gets their own use pools.</p>
+    ${S.theme.custom_roles.map((r,i)=>`<section style="border-top:1px solid var(--line);padding:14px 0">
+      <div class="grid2"><div class="field"><label>Custom role name</label><input data-c="${i}:name" value="${esc(r.name)}" maxlength="60"></div>
+      <div class="field"><label>Description / role PM text</label><textarea data-c="${i}:description" rows="2" maxlength="1500">${esc(r.description)}</textarea></div></div>
+      ${r.night_actions?.length ? r.night_actions.map((a,j)=>`<div class="grid2" style="margin:12px 0">
+        <div class="field"><label>Action name</label><input data-ca="${i}:${j}:name" value="${esc(a.name)}" maxlength="60"></div>
+        <div class="field"><label>Night action effect</label><select data-ca="${i}:${j}:ability">${Object.entries(ab).filter(([k])=>k!=="none").map(([k,v])=>`<option value="${k}" ${a.ability===k?"selected":""}>${esc(v)}${k==="manual"?" — not auto-calculated":" — automatic"}</option>`).join("")}</select></div>
+        <div class="field"><label>Uses across the game</label><input data-ca="${i}:${j}:uses" type="number" min="1" max="1000000" placeholder="Unlimited" value="${a.uses??""}"></div>
+        <div><button data-removecustomaction="${i}:${j}">Remove action</button></div></div>`).join("") :
+        `<div class="field" style="margin:12px 0"><label>Default ability (used until you build an action menu)</label><select data-c="${i}:ability">${Object.entries(ab).map(([k,v])=>`<option value="${k}" ${r.ability===k?"selected":""}>${esc(v)}</option>`).join("")}</select></div>`}
+      <button data-addcustomaction="${i}">+ Add night action</button>
+      <button class="ghost" data-delcustom="${i}" style="color:var(--bad)">Delete custom role</button>
+    </section>`).join("")}
+    <p>Characters using this role inherit its action menu. Character-specific menus override it. Choose “Host resolves by hand” only for effects the bot cannot automate. Normal blocks, protection, redirects, shot limits and death resolution still apply.</p></div>`;
 }
 
 function settingsHTML() {
@@ -338,7 +346,7 @@ function settingsHTML() {
     <div class="field"><label>Game starts at</label>${sel("start_phase",[["day","Day 1"],["night","Night 0"]])}</div>
     <div class="field"><label>Tied vote when the host ends the day</label>${sel("tie_rule",[["no_lynch","No lynch"],["random","Random among tied"]])}</div>
     <div></div>
-    ${chk("public_roster","Open setup (players see the roster)")}
+    <p>The setup stays secret. Roles are sent privately; only the GM can view the roster before the game ends.</p>
     ${chk("allow_no_lynch","Allow voting No Lynch")}
     ${chk("text_votes","Count “VOTE: name” messages")}
     ${chk("auto_end","End the game automatically on a win")}
@@ -449,7 +457,10 @@ document.addEventListener("input", e => {
   const el = e.target, t = S.theme;
   if (el.id === "pq") { S.picker.q = el.value; const pos = el.selectionStart; renderPicker(); const n = $("#pq"); n.focus(); n.setSelectionRange(pos,pos); return; }
   if (!t) return;
-  if (el.dataset.a) { const [i,j,k] = el.dataset.a.split(":"); t.slots[+i].night_actions[+j][k] = coerce(el); changed(); }
+  if (el.dataset.a) { const [i,j,k] = el.dataset.a.split(":"); const s=t.slots[+i];
+    if (!s.night_actions?.length) s.night_actions=JSON.parse(JSON.stringify(role(s.role_key)?.night_actions||[]));
+    s.night_actions[+j][k] = coerce(el); changed(); }
+  else if (el.dataset.ca) { const [i,j,k] = el.dataset.ca.split(":"); const r=t.custom_roles[+i]; r.night_actions[+j][k]=coerce(el); r.ability=r.night_actions[0].ability; changed(); }
   else if (el.dataset.announcement) { t.announcements = t.announcements || {}; t.announcements[el.dataset.announcement] = el.value; changed(); }
   else if (el.dataset.k) { t[el.dataset.k] = el.value; changed(); }
   else if (el.dataset.s) { const [i,k] = el.dataset.s.split(":"); let v = coerce(el); if (k==="min_players") v = v || 0; t.slots[+i][k] = v; changed();
@@ -504,12 +515,24 @@ document.addEventListener("click", async e => {
       const r = role(s.role_key);
       const traits = [...(r?.traits||[]), ...(s.modifiers||[])];
       const uses = traits.includes("one_shot")?1:traits.includes("two_shot")?2:traits.includes("three_shot")?3:null;
-      s.night_actions = r && r.ability !== "none" ? [{id:"role_action", name:r.name, ability:r.ability, uses}] : [];
+      s.night_actions = r?.night_actions?.length ? JSON.parse(JSON.stringify(r.night_actions)) : r && r.ability !== "none" ? [{id:"role_action", name:r.name, ability:r.ability, uses}] : [];
     }
     s.night_actions.push({id:"action_" + crypto.randomUUID().replaceAll("-", ""), name:"New action", ability:"manual", uses:1});
     changed(true); return;
   }
-  if (d.removeaction !== undefined) { const [i,j] = d.removeaction.split(":"); t.slots[+i].night_actions.splice(+j,1); changed(true); return; }
+  if (d.removeaction !== undefined) { const [i,j] = d.removeaction.split(":"); const s=t.slots[+i];
+    if (!s.night_actions?.length) s.night_actions=JSON.parse(JSON.stringify(role(s.role_key)?.night_actions||[]));
+    s.night_actions.splice(+j,1); changed(true); return; }
+  if (d.addcustomaction !== undefined) {
+    const r=t.custom_roles[+d.addcustomaction];
+    if (!r.night_actions?.length) r.night_actions=r.ability!=="manual"&&r.ability!=="none" ? [{id:"role_action",name:r.name,ability:r.ability,uses:null}] : [];
+    r.night_actions.push({id:"action_"+crypto.randomUUID().replaceAll("-",""),name:"New action",ability:"block",uses:null});
+    r.ability=r.night_actions[0].ability; changed(true); return;
+  }
+  if (d.removecustomaction !== undefined) {
+    const [i,j]=d.removecustomaction.split(":");const r=t.custom_roles[+i];r.night_actions.splice(+j,1);
+    r.ability=r.night_actions[0]?.ability||"manual";changed(true);return;
+  }
   if (d.previewannouncement) {
     const phase = d.previewannouncement;
     try {

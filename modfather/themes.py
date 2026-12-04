@@ -13,7 +13,7 @@ REVEAL = {"role", "alignment", "none"}
 
 DEFAULT_SETTINGS = {
     "reveal_on_death": "role",    # what is shown when someone dies
-    "public_roster": True,        # players can see the full character/role list (open setup)
+    "public_roster": False,        # players can see the full character/role list (open setup)
     "start_phase": "day",         # "day" = Day 1 first, "night" = Night 0 first
     "tie_rule": "no_lynch",       # plurality tie at /day end: "no_lynch" or "random"
     "allow_no_lynch": True,       # players may vote "No Lynch"
@@ -94,6 +94,31 @@ def _s(v, field, maxlen=200, required=False) -> str:
     return v
 
 
+def validate_actions(raw, label: str) -> list[dict]:
+    actions = raw or []
+    if not isinstance(actions, list):
+        raise ThemeError(f"{label}: night actions must be a list")
+    cleaned_actions, action_ids = [], set()
+    for j, action in enumerate(actions):
+        if not isinstance(action, dict):
+            raise ThemeError(f"{label}: each action must be an object")
+        aid = _s(action.get("id") or f"action_{j + 1}", "Action id", 50, True)
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", aid) or aid in action_ids or aid == "default":
+            raise ThemeError(f"{label}: action ids must be unique letters, numbers, - or _")
+        action_ids.add(aid)
+        ability = action.get("ability", "manual")
+        if ability not in catalog.AUTO_ABILITIES or ability == "none":
+            raise ThemeError(f"{label}: invalid night action ability")
+        uses = action.get("uses")
+        if uses not in (None, ""):
+            uses = whole_number(uses, "Action uses")
+        else:
+            uses = None
+        cleaned_actions.append({"id": aid, "name": _s(action.get("name"), "Action name", 60, True),
+                                "ability": ability, "uses": uses})
+    return cleaned_actions
+
+
 def validate(raw: dict) -> dict:
     """Return a cleaned copy of a theme or raise ThemeError with a readable message."""
     if not isinstance(raw, dict):
@@ -143,6 +168,7 @@ def validate(raw: dict) -> dict:
     if any(h <= 0 or h > 720 for h in hrs):
         raise ThemeError("Reminder hours must be between 0 and 720")
     settings["reminder_hours"] = ",".join(f"{h:g}" for h in sorted(set(hrs), reverse=True))
+    settings["public_roster"] = False  # Never publish the secret setup, including legacy themes.
     t["settings"] = settings
     announcements = raw.get("announcements") or {}
     if not isinstance(announcements, dict):
@@ -167,7 +193,7 @@ def validate(raw: dict) -> dict:
         if inv not in ("innocent", "guilty"):
             inv = "guilty"
         factions.append({"name": name, "kind": kind, "color": color,
-                         "chat": bool(f.get("chat")),
+                         "chat": kind != "town",
                          "factional_kill": bool(f.get("factional_kill")),
                          "investigates_as": inv})
     if not factions:
@@ -189,10 +215,13 @@ def validate(raw: dict) -> dict:
         ability = r.get("ability") or "manual"
         if ability not in catalog.AUTO_ABILITIES:
             raise ThemeError(f"Custom role {name}: unknown ability {ability}")
+        actions = validate_actions(r.get("night_actions"), f"Custom role {name}")
+        if actions:
+            ability = actions[0]["ability"]
         traits = [x for x in (r.get("traits") or []) if x in mods]
         customs.append({"key": key, "name": name,
                         "description": _s(r.get("description"), f"{name} description", 1500),
-                        "ability": ability, "traits": traits,
+                        "ability": ability, "traits": traits, "night_actions": actions,
                         "tags": ["Custom"]})
     t["custom_roles"] = customs
 
@@ -230,28 +259,10 @@ def validate(raw: dict) -> dict:
         if win not in {"legacy", "sole_survivor", "kill_goal"}:
             raise ThemeError(f"{label}: invalid killer win condition")
         goal = whole_number(s.get("kill_goal", 3), f"{label} kill goal")
-        actions = s.get("night_actions") or []
-        if not isinstance(actions, list):
-            raise ThemeError(f"{label}: night actions must be a list")
-        cleaned_actions, action_ids = [], set()
-        for j, action in enumerate(actions):
-            if not isinstance(action, dict):
-                raise ThemeError(f"{label}: each action must be an object")
-            aid = _s(action.get("id") or f"action_{j + 1}", "Action id", 50, True)
-            if not re.fullmatch(r"[a-zA-Z0-9_-]+", aid) or aid in action_ids or aid == "default":
-                raise ThemeError(f"{label}: action ids must be unique letters, numbers, - or _")
-            action_ids.add(aid)
-            ability = action.get("ability", "manual")
-            if ability not in catalog.AUTO_ABILITIES or ability == "none":
-                raise ThemeError(f"{label}: invalid night action ability")
-            uses = action.get("uses")
-            if uses not in (None, ""):
-                uses = whole_number(uses, "Action uses")
-            else:
-                uses = None
-            cleaned_actions.append({"id": aid, "name": _s(action.get("name"), "Action name", 60, True),
-                                    "ability": ability, "uses": uses})
-        abilities = [a["ability"] for a in cleaned_actions] or [catalog.get_role(role_key, customs)["ability"]]
+        cleaned_actions = validate_actions(s.get("night_actions"), label)
+        base = catalog.get_role(role_key, customs)
+        inherited = cleaned_actions or base.get("night_actions") or []
+        abilities = [a["ability"] for a in inherited] or [base["ability"]]
         kind = next(f["kind"] for f in factions if f["name"] == faction)
         if win != "legacy" and (kind != "third_party" or not any(a in ("kill", "strongkill") for a in abilities)):
             raise ThemeError(f"{label}: killer win conditions require a killing third-party slot")
@@ -308,6 +319,7 @@ def slot_role(theme: dict, slot: dict) -> dict:
         "confidence": base.get("confidence", "custom" if base.get("source") == "custom" else "none"),
         "pm_text": slot.get("pm_text") or "",
         "ability": base.get("ability", "manual"),
+        "night_actions": slot.get("night_actions") or base.get("night_actions") or [],
         "traits": traits,
         "vote_weight": weight,
         "tags": base.get("tags", []),

@@ -6,7 +6,7 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 - **Role PMs.** Every role has a starter role PM. One click drops a full draft into a character's PM, with placeholders for the character, role and faction and a spot for the character blurb. The GM edits it, and that edited text is what the player gets by DM.
 - **Flexible player counts.** Any slot can be "only with N+ players", so one theme covers several player counts. The dashboard shows which counts a theme supports.
 - **Deadlines.** Each day has a fixed end date and time. When it passes, the most-voted player is lynched, the channel locks and the night starts. Night actions are due by a deadline. After it, `/action` closes and the host turns the night around whenever they're ready. Reminders go out before each deadline.
-- **Claims.** Players claim a character, a role, or both. The bot fills in what a claim implies from the theme (claiming "Dr. Melfi" shows "→ Doctor"). It flags counterclaims, claims of dead characters and pairs that don't exist, and keeps a claim history.
+- **Secret setups and claims.** Signups and the game opening never list the roles. Players get their own role privately. Claims are recorded without confirming that a character/role exists, exposing a hidden pairing or reporting how many copies of a role are in play. Duplicate stated claims and claims of publicly dead characters can be highlighted without confirming the setup.
 - **Votes.** Majority lynch, with vote weights, Hated/Loved thresholds, No Lynch, and `VOTE: name` text votes. **When a lynch is reached the game channel locks immediately.** The final count of every day is saved, so you can look up any earlier day's votes, plus the order votes came in.
 - **Vote stats.** Each player's votes on Mafia vs not Mafia. Mid-game, players only see votes on flipped players, so nothing hidden leaks; the host sees everything privately; after the game, everyone sees everything.
 - **Nights.** Host-assisted. Players send actions privately. The bot resolves the common abilities itself and lists the rest for the host. Nothing is applied until the host presses Apply.
@@ -31,7 +31,7 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | `/factionkill target` | Send your faction's night kill |
 | `/quit` | Ask to leave. The host is told and the sub list is pinged |
 | `/sub join` · `/sub leave` · `/sub list` | Substitute list |
-| `/game status` · `/game roster` | Who's alive/dead and the current deadline · the setup (open setups only) |
+| `/game status` · `/game roster` | Who's alive/dead and the current deadline · the secret setup (GM only until game over) |
 
 **Hosts**
 
@@ -49,6 +49,7 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | `/host actions` | List the night actions sent so far, and who's missing |
 | `/host reveal player mode` | Override a living player's death reveal: theme/slot default, role, alignment or character only |
 | `/host announcement phase [text]` | Save and privately preview opening flavor text for the next day/night transition; no immediate public post |
+| `/host assistant member scope [player] [faction] [remove]` | GM only: grant player support, faction support or non-player GM overview; remove all assignments with `remove:True` |
 | `/host kill player [cause] [at_dawn]` | Kill now, or queue the kill into tonight's deaths (it can't be blocked) |
 | `/host modkill` · `/host revive` · `/host replace player new` | Handle inactive players, mistakes and replacements |
 | `/host lock` · `/host unlock` | Manual channel lock. If auto-night is off, unlocking a day you ended by mistake reopens voting |
@@ -155,7 +156,7 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env               # PUBLIC_URL=http://localhost:8080, redirect http://localhost:8080/callback
 python -m modfather
-pytest                             # 73 tests
+pytest                             # engine, dashboard and Discord-flow regression tests
 ```
 
 The role catalog is generated from `tools/`: `python tools/make_catalog.py tools/mu_roles.txt modfather/data/roles.json`. To improve a role's starter text, edit `tools/role_texts_*.py` and rerun that command.
@@ -173,9 +174,11 @@ The role catalog is generated from `tools/`: `python tools/make_catalog.py tools
 
 ### Moderator controls
 
+In **Custom roles**, use **+ Add night action** to build a reusable action menu: give each action a name, choose its effect (Roleblock, Kill, Protect, Jail, an investigation, etc.), and set an optional use limit. Those effects use the normal automatic resolver; only **Host resolves by hand** requires a manual ruling. Every character assigned that role inherits the menu, with separate use pools for each character. Existing custom roles with a single default ability continue working. A character-specific action menu takes precedence over the custom role’s defaults. Players still choose only one action per night, even when their custom role has several available effects.
+
 Open **Death reveal, night actions & killer win** under a character:
 
-- **Death reveal** overrides the theme for that character. Character only hides both role and faction; other deaths can still reveal normally. `/host reveal` can change a living player's override during a game. Flips, status, public vote stats and dead-role claim checks respect the effective reveal. A published death reveal cannot be retracted. An open setup can already have disclosed the roster.
+- **Death reveal** overrides the theme for that character. Character only hides both role and faction; other deaths can still reveal normally. `/host reveal` can change a living player's override during a game. Flips, status, public vote stats and dead-role claim checks respect the effective reveal. A published death reveal cannot be retracted. Older versions may already have disclosed a roster; this version never publishes it at signups or game start.
 - **Available night actions** is a menu: for example, unlimited Jailkeeper plus a one-off investigation and a five-use protection. Adding the first extra action preserves the role's original action. Each named action has its own use pool; blank means unlimited. Players choose **only one action per night**, using `/action action:` autocomplete, and can see all choices with `/abilities`. Selecting another action replaces the queued choice without spending either use. Carrying the faction kill also uses that player's nightly choice. The chosen personal action spends one use when the host applies the night, even if blocked or unsuccessful; previews and cancellations spend none. Existing single-action roles and 1/2/3-shot modifiers remain compatible. Action usage follows the character through replacements and restarts. An empty menu restores the role's default action.
 - **Killing third-party wins** can require being the sole living player, or reaching a specified number of successful personal kills while still alive. The kill-total mode replaces the survival/parity rule. Protected or blocked attempts, host kills and faction kills do not count; a bodyguard killed instead of the intended target does count. A victim is credited to the first lethal personal action in resolution order, so duplicate attacks do not double-count. Kills follow redirects and persist through replacement/restart. The host retains the usual auto-end toggle and manual `/host end` control.
 
@@ -190,6 +193,21 @@ For a specific running-game phase, `/host announcement phase:day text:...` priva
 Set **Design visibility → Private — only me** to hide a new design from every other runner, including dashboard admins. Ownership comes from the logged-in creator, not submitted form data. Other runners cannot list, retrieve, edit, delete or start a private theme by guessing its id; it is also omitted from their Discord theme autocomplete and recent-games list. A private game's host controls and unrevealed roster/stats are not exposed through another runner's admin access. The game's own public roster, claims and endgame reveal still follow its gameplay settings.
 
 Shared designs remain collaborative, but only their creator can change visibility. Older themes without a recorded creator remain shared; use **Make my own copy**, save that copy and mark it private. Existing games keep their original theme snapshot; changing a saved design's visibility cannot retract details already published or change another existing game's access policy. This is app-level privacy, not protection from someone with direct server/database access.
+
+### Secret roles, channels and assistants
+
+The role roster is never included in signups or the game-start post, even for old themes that enabled the former open-setup setting. `/game roster` is GM-only until game over. Character/role claim autocomplete uses only claims already stated and public death reveals, not the hidden setup. Claims are not verified against the setup, and public status/vote displays hide living characters. The GM's full assignment list remains private; failure to deliver private host information never falls back to a public message.
+
+Each game creates **dead-chat**, a private channel for **every non-Town faction**, and individual **player–GM rooms**. No Town faction chat is created. The bot copies role messages, night results and submitted/cancelled personal actions into the player's private room; players can also talk there with the GM. Private bot DMs remain available, but extra people cannot be added to a bot DM, so the server rooms provide shared assistance. Missing rooms are repaired when a running game reconnects.
+
+Only the game's GM can assign assistants:
+
+- `/host assistant member:@Helper scope:player player:@Player` grants access to that player's private GM room. The helper does not gain the host room, another player's room, or faction chats.
+- `/host assistant member:@DeadMafia scope:faction faction:Mafia` lets a **dead Mafia member** read and speak in Mafia chat to help their surviving teammates. They remain dead and cannot vote or act. Town has no faction channel, so Town assistance is assigned to individual players. The GM explicitly chooses which character types and support targets are permitted under the game's rules; a dead player's original faction does not automatically grant access to any room.
+- `/host assistant member:@Helper scope:gm` gives an outside, non-player helper the GM overview and all game rooms. Dead players cannot receive this whole-setup scope. Assistants do not receive GM mutation commands, even if they have the server's admin role.
+- `/host assistant member:@Helper remove:True` removes that member's assistant grants and restores normal permissions. A dead faction member becomes read-only in their faction chat again and retains dead chat. Assistants cannot sign up or replace a living player while assigned; remove their grants before attempting a revival.
+
+A helper can receive more than one explicit player/faction assignment. Assignments persist through restarts; player support follows a slot through replacements. Living players can never be assigned as assistants. Discord server administrators retain their platform-level permissions independently of these app controls.
 
 ---
 
