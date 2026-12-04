@@ -27,6 +27,7 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | `/claim character role note` | Claim a character, a role, or both (all optional, with autocomplete) |
 | `/unclaim` · `/claims [history]` | Withdraw a claim · show the claims board, counterclaims and history |
 | `/abilities` | See all your available actions and remaining uses privately |
+| `/notes edit [game_id]` · `/notes view [game_id]` · `/notes clear [game_id]` | Edit, read/copy or clear your own persistent notebook; maximum 4,000 characters per player per game |
 | `/action target [target2] [note] [action]` · `/unaction [action]` | Choose or cancel your one night action; a new choice replaces the old one, until actions close |
 | `/factionkill target` | Send your faction's night kill |
 | `/quit` | Ask to leave. The host is told and the sub list is pinged |
@@ -129,8 +130,8 @@ Characters with no PM get a basic card built from the role's starter text.
 2. **Bot** tab → *Reset Token* → copy it (`DISCORD_TOKEN`). Under *Privileged Gateway Intents*, turn on **Server Members Intent** and **Message Content Intent**. Message Content is only needed for `VOTE: name` text votes; if you leave it off, set `TEXT_VOTES=false`.
 3. **OAuth2** tab → copy the *Client ID* and *Client Secret*. Add the redirect `https://YOUR-DOMAIN/callback`.
 4. Invite the bot (replace CLIENT_ID):
-   `https://discord.com/oauth2/authorize?client_id=CLIENT_ID&scope=bot+applications.commands&permissions=268520528`
-   (View Channels, Send Messages, Embed Links, Read History, Add Reactions, Manage Channels, Manage Roles.)
+   `https://discord.com/oauth2/authorize?client_id=CLIENT_ID&scope=bot+applications.commands&permissions=2251800082213968`
+   (View Channels, Send Messages, Embed Links, Read History, Add Reactions, Manage Channels, Manage Roles, Manage Messages and Pin Messages.) Existing installations must also grant Pin Messages in the game channel.
 5. In Server Settings → Roles, drag the bot's role **above** the roles it should manage. Discord won't let it change roles that sit above it.
 
 ### 2. Linode
@@ -193,6 +194,22 @@ For a specific running-game phase, `/host announcement phase:day text:...` priva
 Set **Design visibility → Private — only me** to hide a new design from every other runner, including dashboard admins. Ownership comes from the logged-in creator, not submitted form data. Other runners cannot list, retrieve, edit, delete or start a private theme by guessing its id; it is also omitted from their Discord theme autocomplete and recent-games list. A private game's host controls and unrevealed roster/stats are not exposed through another runner's admin access. The game's own public roster, claims and endgame reveal still follow its gameplay settings.
 
 Shared designs remain collaborative, but only their creator can change visibility. Older themes without a recorded creator remain shared; use **Make my own copy**, save that copy and mark it private. Existing games keep their original theme snapshot; changing a saved design's visibility cannot retract details already published or change another existing game's access policy. This is app-level privacy, not protection from someone with direct server/database access.
+
+### Automatic pins and immediate locks
+
+The bot pins signups, the game opening, day/night announcements, custom phase text, night-death reports, lynches, deadline changes, replacements and other public game announcements. It also posts and pins one **final voting result** for every finished day, including a no-lynch day or a game ended mid-day. Individual votes, unvotes and live vote-count queries are not pinned. Private role messages, notes, action choices and GM reports are not added to the public pins. Faction phase notices are pinned only inside their own faction channel. Long announcements pin each message part.
+
+Pinning needs [Pin Messages](https://discordpy.readthedocs.io/en/stable/api.html#discord.Message.pin). If permission or Discord's pin limit prevents a pin, the announcement stays posted and the bot privately informs the GM. It never removes older pins to make space.
+
+As soon as a lynch is reached, voting closes in the game engine and the bot applies the channel lock **before** sending or pinning any result. It changes the relevant role and member overwrites in one request, with explicit player denies to defeat conflicting non-admin role/member allows. Dead players and former occupants stay muted; the GM and bot retain speaking access. Existing thread replies and thread creation are denied to players during the lock. Failed bulk updates trigger individual-permission attempts and a private GM warning if the lock remains incomplete. Original channel overwrites are saved and restored when the game ends.
+
+Discord accounts with **Administrator** (including the server owner) bypass channel overwrites. The bot warns the GM about Administrator players when locking. Use ordinary player roles for playing accounts; a bot cannot enforce a channel mute against Discord's Administrator bypass. See [Discord's permission rules](https://github.com/discord/discord-api-docs/blob/main/developers/topics/permissions.mdx).
+
+### Private player notebooks
+
+`/notes edit` opens a private editor prefilled with your current notes. Each player has exactly one notebook of **at most 4,000 characters per game**, enforced in both the editor and database write path. Saving replaces the notebook; it does not create another unlimited page. `/notes view` shows the text privately for reading or copying, and `/notes clear` empties your own notebook. Simultaneous stale edits cannot overwrite a newer revision; the bot returns the unsaved draft privately so it can be copied.
+
+Notes are separate from role PMs, shared player–GM rooms and game snapshots. GMs and assistants cannot view another user's notebook through the bot or dashboard. Notes belong to the Discord account, so a replacement does not inherit the prior player's notes. They survive bot restarts and game completion. Run the commands in the current game, or use `game_id` (shown in the private notebook header) to access an older game you participated in. Outside an active game, the latest notebook is used. Games are isolated by server and note owner; clearing one notebook does not clear another player's or another game's notes.
 
 ### Secret roles, channels and assistants
 

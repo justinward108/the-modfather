@@ -43,16 +43,50 @@ async def reply(inter: discord.Interaction, content=None, *, embed=None, ephemer
     return await inter.response.send_message(**kwargs)
 
 
+class PlayerNotesModal(discord.ui.Modal, title="Private game notes"):
+    note_text = discord.ui.TextInput(label="Your notes (only you can view them)",
+                                    style=discord.TextStyle.paragraph, required=False, max_length=4000)
+
+    def __init__(self, cog, guild_id: int, user_id: int, notebook: dict):
+        super().__init__()
+        self.cog, self.guild_id, self.user_id, self.notebook = cog, guild_id, user_id, notebook
+        self.note_text.default = notebook['text']
+
+    async def on_submit(self, inter: discord.Interaction):
+        if inter.user.id != self.user_id or inter.guild_id != self.guild_id:
+            await reply(inter, "This notebook belongs to someone else.", ephemeral=True)
+            return
+        await inter.response.defer(ephemeral=True)
+        text = self.note_text.value or ""
+        saved = await self.cog.bot.store.save_note(self.guild_id, self.notebook['game_id'], self.user_id,
+            self.notebook['game_name'], text, self.notebook['revision'])
+        if saved:
+            await reply(inter, f"Private notes saved for {self.notebook['game_name']} (game `{self.notebook['game_id']}`). Use `/notes view` to read or copy them.", ephemeral=True)
+        else:
+            for part in render.chunks("A newer edit exists, so this draft was not saved. Copy your draft below before reopening `/notes edit`:\n\n" + text):
+                await reply(inter, part, ephemeral=True)
+
+    async def on_error(self, inter: discord.Interaction, error: Exception):
+        log.exception("Private notebook save failed", exc_info=error)
+        text = "Your notes could not be saved. Copy your unsaved draft below and try again."
+        if inter.user.id == self.user_id and inter.guild_id == self.guild_id:
+            text += "\n\n" + (self.note_text.value or "")
+        for part in render.chunks(text):
+            await reply(inter, part, ephemeral=True)
+
+
 class GameCog(commands.Cog):
     game = app_commands.Group(name="game", description="Create and run Mafia games", guild_only=True)
     host = app_commands.Group(name="host", description="Host controls for the current game", guild_only=True)
     sub = app_commands.Group(name="sub", description="Substitute list", guild_only=True)
     mafia = app_commands.Group(name="mafia", description="Bot settings", guild_only=True)
+    notes = app_commands.Group(name="notes", description="Your private, persistent game notebook", guild_only=True)
 
     def __init__(self, bot):
         self.bot = bot
         self.games: dict[str, Game] = {}
         self.locks: dict[str, asyncio.Lock] = {}
+        self.pin_failures: set[str] = set()
 
     async def cog_load(self):
         for d in await self.bot.store.active_games():
@@ -61,6 +95,49 @@ class GameCog(commands.Cog):
         log.info("Loaded %d active games", len(self.games))
 
     # ================================================================ helpers
+    async def notebook_context(self, inter, game_id: str | None = None) -> dict:
+        store = self.bot.store
+        user_id, guild_id = inter.user.id, inter.guild_id
+        data = None
+        if game_id is None:
+            try:
+                game = self.game_for(inter)
+                data = game.to_dict()
+            except GameError:
+                pass
+        else:
+            data = await store.get_game(guild_id, game_id)
+        eligible = bool(data and (user_id == data['host_id'] or user_id in data.get('signups', [])
+            or str(user_id) in data.get('players', {})
+            or any(user_id in p.get('replaced', []) for p in data.get('players', {}).values())
+            or any(a['user_id'] == user_id for a in data.get('assistant_grants', []))))
+        if eligible:
+            note = await store.get_note(guild_id, data['id'], user_id)
+            return note or {'game_id':data['id'], 'game_name':data['theme']['name'], 'text':'', 'revision':0}
+        note = await store.get_note(guild_id, game_id, user_id) if game_id else await store.latest_note(guild_id, user_id)
+        if note:
+            return note
+        raise GameError("Run this in a game you participate in, or supply the game_id of your saved notebook.")
+
+    @notes.command(name="edit", description="Open your private notes editor; saved notes survive the game and restarts")
+    async def notes_edit(self, inter: discord.Interaction, game_id: str | None = None):
+        notebook = await self.notebook_context(inter, game_id)
+        await inter.response.send_modal(PlayerNotesModal(self, inter.guild_id, inter.user.id, notebook))
+
+    @notes.command(name="view", description="Read or copy your private game notes")
+    async def notes_view(self, inter: discord.Interaction, game_id: str | None = None):
+        notebook = await self.notebook_context(inter, game_id)
+        text = f"**Your private notes — {notebook['game_name']}** (game `{notebook['game_id']}`)\n" + (notebook['text'] or '*Your notebook is empty. Use `/notes edit` to write.*')
+        for part in render.chunks(text):
+            await reply(inter, part, ephemeral=True)
+
+    @notes.command(name="clear", description="Clear your own notes for this game")
+    async def notes_clear(self, inter: discord.Interaction, game_id: str | None = None):
+        notebook = await self.notebook_context(inter, game_id)
+        saved = await self.bot.store.save_note(inter.guild_id, notebook['game_id'], inter.user.id,
+                                              notebook['game_name'], '', notebook['revision'])
+        await reply(inter, "Private notebook cleared." if saved else "A newer edit exists. View your current notes before clearing them.", ephemeral=True)
+
     def lock(self, g: Game) -> asyncio.Lock:
         return self.locks.setdefault(g.id, asyncio.Lock())
 
@@ -149,16 +226,30 @@ class GameCog(commands.Cog):
         cid = g.channel_id if key == "game" else g.channels.get(key)
         return self.bot.get_channel(cid) if cid else None
 
-    async def post(self, g: Game, text: str, key: str = "game", **kw):
+    async def pin_message(self, g: Game, message):
+        try:
+            await message.pin(reason="The Modfather: game announcement or final voting results")
+            self.pin_failures.discard(g.id)
+        except discord.HTTPException as error:
+            log.warning("Pin failed for game %s: %s", g.id, error)
+            if g.id not in self.pin_failures:
+                self.pin_failures.add(g.id)
+                await self.tell_host(g, "⚠️ A game message was posted but could not be pinned. Check the bot's Pin Messages permission and the channel's pin limit. The game continues; existing pins are never removed automatically.")
+
+    async def post(self, g: Game, text: str, key: str = "game", *, pin: bool | None = None, **kw):
         ch = self.channel(g, key)
         if ch is None:
             return
         parts = render.chunks(text)
+        should_pin = key == "game" if pin is None else pin
         for i, part in enumerate(parts):
             try:
-                await ch.send(part, **(kw if i == len(parts) - 1 else {}))
+                message = await ch.send(part, **(kw if i == len(parts) - 1 else {}))
             except discord.HTTPException as e:
                 log.warning("post failed in %s: %s", key, e)
+                continue
+            if should_pin:
+                await self.pin_message(g, message)
 
     async def tell_host(self, g: Game, text: str, **kw):
         if self.channel(g, "host"):
@@ -394,37 +485,84 @@ class GameCog(commands.Cog):
                 return
         await inter.followup.send("Assistant access removed." if remove else f"Assistant assigned: {scope} support. They can read and speak only in their authorized rooms; they cannot submit actions or use GM controls.", ephemeral=True)
 
-    async def set_speaking(self, g: Game, open_: bool):
-        """Lock or unlock the game channel for living players."""
-        ch = self.channel(g)
-        gd = self.guild(g)
+    async def set_speaking(self, g: Game, open_: bool) -> bool:
+        """Apply all game permission overwrites in one channel edit before announcements."""
+        ch, gd = self.channel(g), self.guild(g)
         if ch is None or gd is None:
-            return
+            await self.tell_host(g, "⚠️ Cannot update the game channel lock: the channel or server is unavailable.")
+            return False
+        overwrites = dict(ch.overwrites)
+        if g.channel_permission_snapshot is None:
+            g.channel_permission_snapshot = []
+            for target, overwrite in overwrites.items():
+                allow, deny = overwrite.pair()
+                g.channel_permission_snapshot.append({'id':target.id,
+                    'kind':'role' if target == gd.default_role or gd.get_role(target.id) else 'member',
+                    'allow':allow.value, 'deny':deny.value})
+        def change(target, **permissions):
+            if target is None:
+                return
+            original = overwrites.get(target, discord.PermissionOverwrite())
+            overwrite = discord.PermissionOverwrite.from_pair(*original.pair())
+            overwrite.update(**permissions)
+            overwrites[target] = overwrite
+        change(gd.default_role, send_messages=False)
+        change(self.drole(g, "alive"), send_messages=open_)
+        change(self.drole(g, "dead"), send_messages=False)
+        for player in g.players.values():
+            for uid in [player.user_id, *player.replaced]:
+                can_speak = open_ and player.alive and uid == player.user_id
+                change(gd.get_member(uid), send_messages=can_speak,
+                       send_messages_in_threads=None if can_speak else False,
+                       create_public_threads=None if can_speak else False,
+                       create_private_threads=None if can_speak else False)
+        # Explicit member denies defeat other non-administrator roles granting send access.
+        change(gd.me, view_channel=True, send_messages=True)
+        change(gd.get_member(g.host_id), view_channel=True, send_messages=True)
         try:
-            await ch.set_permissions(gd.default_role, send_messages=False,
-                                     reason="Mafia game in progress")
-            alive, dead = self.drole(g, "alive"), self.drole(g, "dead")
-            if alive:
-                await ch.set_permissions(alive, send_messages=open_,
-                                         reason="Day open" if open_ else "Day locked")
-            else:
-                for p in g.living():
-                    m = gd.get_member(p.user_id)
-                    if m:
-                        await ch.set_permissions(m, send_messages=open_)
-            if dead:
-                await ch.set_permissions(dead, send_messages=False)
-            host = gd.get_member(g.host_id)
-            if host:
-                await ch.set_permissions(host, send_messages=True)
-        except discord.HTTPException:
-            await self.tell_host(g, "⚠️ I couldn't change permissions in the game channel "
-                                    "(need **Manage Channels** / **Manage Permissions** there).")
+            await ch.edit(overwrites=overwrites, reason="Mafia day open" if open_ else "Mafia day locked immediately")
+        except discord.HTTPException as error:
+            log.warning("Bulk permission update failed for %s: %s", g.id, error)
+            failed = False
+            # A failed bulk edit must not prevent trying individual player denies.
+            targets = [gd.get_member(p.user_id) for p in g.players.values()]
+            targets += [target for target in overwrites if target not in targets]
+            for target in targets:
+                if target is None or target not in overwrites:
+                    continue
+                try:
+                    await ch.set_permissions(target, overwrite=overwrites[target], reason="Mafia lock fallback")
+                except discord.HTTPException:
+                    failed = True
+            if failed:
+                await self.tell_host(g, "⚠️ The game channel could not be fully locked/unlocked. Voting is closed in the bot when a lynch is reached, but Discord message permissions need GM attention. Check Manage Channels / Manage Permissions.")
+                return False
+        administrators = [p.name for p in g.living() if (member := gd.get_member(p.user_id))
+                          and member.guild_permissions.administrator and p.user_id != g.host_id]
+        if administrators and not open_:
+            await self.tell_host(g, "⚠️ These living players have Discord Administrator permission and can bypass channel locks: " +
+                                 ", ".join(administrators) + ". Remove Administrator from playing accounts if they must be silenced at night.")
+        return True
 
     async def release_channel(self, g: Game):
         ch = self.channel(g)
         gd = self.guild(g)
         if ch is None or gd is None:
+            return
+        if g.channel_permission_snapshot is not None:
+            overwrites = {}
+            for entry in g.channel_permission_snapshot:
+                if entry['kind'] == 'role':
+                    target = gd.default_role if entry['id'] == gd.id else gd.get_role(entry['id'])
+                else:
+                    target = gd.me if entry['id'] == gd.me.id else gd.get_member(entry['id'])
+                if target:
+                    overwrites[target] = discord.PermissionOverwrite.from_pair(
+                        discord.Permissions(entry['allow']), discord.Permissions(entry['deny']))
+            try:
+                await ch.edit(overwrites=overwrites, reason="Mafia game ended: restore original channel permissions")
+            except discord.HTTPException:
+                await self.tell_host(g, "⚠️ Could not restore the game's original channel permissions. The GM needs to unlock the channel manually.")
             return
         try:
             await ch.set_permissions(gd.default_role, overwrite=None)
@@ -487,7 +625,10 @@ class GameCog(commands.Cog):
         return True
 
     async def finish(self, g: Game, winners: list[str]):
+        previous_record = g.day_record(g.day)
         g.end(winners)
+        if previous_record is None and g.day_record(g.day):
+            await self.post(g, render.votecount(g, g.day))
         full = "\n".join(
             f"{'☠️' if not p.alive else '🙂'} **{p.name}** — {g.character(p)}: "
             f"{g.role(p)['full_name']} ({g.slot(p)['faction']})"
@@ -501,6 +642,8 @@ class GameCog(commands.Cog):
     async def do_lynch(self, g: Game, target: int | None, reason: str, how: str = "host"):
         out = g.lynch(target, how)
         await self.set_speaking(g, False)
+        await self.save(g)
+        await self.post(g, render.votecount(g, g.day))
         if out["lynched"] is None:
             await self.post(g, f"🔒 {reason}\n**No one was lynched.** The day is over.")
         elif out["survived"]:
@@ -575,16 +718,17 @@ class GameCog(commands.Cog):
             self.set_deadline(g, deadline)
         else:
             await self.apply_default_deadline(g)
-        await self.set_speaking(g, False)
+        lock_ok = await self.set_speaking(g, False)
         due = render.deadline_line(g)
         await self.phase_announcement(g, "night")
-        await self.post(g, f"🌙 **Night {g.day} has begun.** The channel is locked. "
+        lock_status = "The channel is locked." if lock_ok else "The channel lock needs GM attention."
+        await self.post(g, f"🌙 **Night {g.day} has begun.** {lock_status} "
                            "Send night actions with `/action` (only you will see it)."
                            + (f"\n{due}" if due else ""))
         for fac in g.theme["factions"]:
             if fac["factional_kill"]:
                 await self.post(g, f"🌙 Night {g.day}: send your kill with `/factionkill`."
-                                + (f"\n{due}" if due else ""), f"faction:{fac['name']}")
+                                + (f"\n{due}" if due else ""), f"faction:{fac['name']}", pin=True)
 
     async def begin_day(self, g: Game, deadline: float | None = None):
         report = g.resolve_night()
@@ -779,6 +923,7 @@ class GameCog(commands.Cog):
         await reply(inter, embed=self.signup_embed(g), view=self.signup_view(g))
         msg = await inter.original_response()
         g.channels["signup_msg"] = msg.id
+        await self.pin_message(g, msg)
         await self.save(g)
         left = themes.unfinished_pms(t)
         if left:
@@ -855,7 +1000,7 @@ class GameCog(commands.Cog):
     async def game_start(self, inter: discord.Interaction):
         g = self.game_for(inter)
         await self.require_host(inter, g)
-        await inter.response.defer(thinking=True)
+        await inter.response.defer(thinking=True, ephemeral=True)
         async with self.lock(g):
             g.start()
             problems = await self.setup_channels(g)
@@ -879,9 +1024,8 @@ class GameCog(commands.Cog):
         if failed:
             text += "\n(" + ", ".join(f"<@{p.user_id}>" for p in failed) + \
                     ": I couldn't DM you. Use `/role` to see your role.)"
-        await inter.followup.send(render.chunks(text)[0])
-        for part in render.chunks(text)[1:]:
-            await self.post(g, part)
+        await inter.followup.send("Game started. The opening announcement is in the game channel.", ephemeral=True)
+        await self.post(g, text)
         async with self.lock(g):
             if g.phase == DAY:
                 await self.apply_default_deadline(g)
@@ -916,7 +1060,8 @@ class GameCog(commands.Cog):
             if g.phase == SIGNUPS:
                 g.end(["Cancelled"])
                 await self.refresh_signups(g)
-                await reply(inter, "Signups cancelled.")
+                await reply(inter, "Signups cancelled.", ephemeral=True)
+                await self.post(g, "Signups cancelled.")
             else:
                 await reply(inter, "Cancelling the game.")
                 await self.finish(g, ["Cancelled — no winner"])
@@ -978,6 +1123,7 @@ class GameCog(commands.Cog):
     @app_commands.autocomplete(target=ac_vote_target)
     async def vote_cmd(self, inter: discord.Interaction, target: str):
         g = self.game_for(inter)
+        await inter.response.defer(thinking=True)
         async with self.lock(g):
             tid = self.target_id(g, target, allow_no_lynch=True)
             msg = await self.handle_vote(g, inter.user.id, tid)
@@ -1327,7 +1473,8 @@ class GameCog(commands.Cog):
                 except discord.HTTPException:
                     pass
             await self.save(g)
-        await reply(inter, f"✨ **{p.name}** is alive again.")
+        await reply(inter, "Revival announced.", ephemeral=True)
+        await self.post(g, f"✨ **{p.name}** is alive again.")
 
     @host.command(name="replace", description="Swap a new person into a player's slot")
     @app_commands.autocomplete(player=ac_alive)
@@ -1445,9 +1592,11 @@ class GameCog(commands.Cog):
         await self.require_host(inter, g)
         async with self.lock(g):
             g.locked = True
-            await self.set_speaking(g, False)
+            lock_ok = await self.set_speaking(g, False)
             await self.save(g)
-        await reply(inter, "🔒 Channel locked.")
+        status = "🔒 Channel locked." if lock_ok else "⚠️ Channel lock needs GM attention."
+        await reply(inter, status, ephemeral=True)
+        await self.post(g, status)
 
     @host.command(name="unlock", description="Unlock the game channel")
     async def host_unlock(self, inter: discord.Interaction):
@@ -1457,9 +1606,11 @@ class GameCog(commands.Cog):
             if g.phase == DUSK:
                 g.phase = DAY   # reopen a day the host locked/lynched by mistake
             g.locked = False
-            await self.set_speaking(g, True)
+            unlock_ok = await self.set_speaking(g, True)
             await self.save(g)
-        await reply(inter, "🔓 Channel unlocked.")
+        status = "🔓 Channel unlocked." if unlock_ok else "⚠️ Channel unlock needs GM attention."
+        await reply(inter, status, ephemeral=True)
+        await self.post(g, status)
 
     @host.command(name="end", description="End the game and declare winners")
     async def host_end(self, inter: discord.Interaction, winners: str):
@@ -1488,7 +1639,8 @@ class GameCog(commands.Cog):
                 await hc.set_permissions(new_host, view_channel=True, send_messages=True)
             except discord.HTTPException:
                 pass
-        await reply(inter, f"{new_host.mention} is now the host.")
+        await reply(inter, "Host transfer announced.", ephemeral=True)
+        await self.post(g, f"{new_host.mention} is now the host.")
 
     # ================================================================ deadlines
     async def after_actions_closed(self, g: Game, why: str):
@@ -1496,7 +1648,7 @@ class GameCog(commands.Cog):
                            "Results will be posted when the host turns the night around.")
         for fac in g.theme["factions"]:
             if fac["factional_kill"]:
-                await self.post(g, f"🌙 Actions are closed for Night {g.day}.", f"faction:{fac['name']}")
+                await self.post(g, f"🌙 Actions are closed for Night {g.day}.", f"faction:{fac['name']}", pin=True)
         v = discord.ui.View(timeout=None)
         v.add_item(discord.ui.Button(label="Apply & start the day", style=discord.ButtonStyle.danger,
                                      custom_id=f"mafia:apply:{g.id}"))
