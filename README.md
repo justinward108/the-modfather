@@ -2,6 +2,8 @@
 
 A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard for building the themes.
 
+**Hosting a game? Read the [GM’s Guide to The Modfather](docs/GM_GUIDE.md)** — theme design, AI drafts and revisions, private designs, running days/nights, interventions, a Star Wars Mafia walkthrough and the complete command reference. No server setup required.
+
 - **Themes.** Each faction's roster is a list of character + role pairs ("Dr. Melfi — Doctor"). Roles come from the full Mafia Universe role database (all 475) or are custom roles you write. You can set modifiers (Bulletproof, 1-Shot, Strongman, Ninja…), vote weight and the role PM per character.
 - **Role PMs.** Every role has a starter role PM. One click drops a full draft into a character's PM, with placeholders for the character, role and faction and a spot for the character blurb. The GM edits it, and that edited text is what the player gets by DM.
 - **Flexible player counts.** Any slot can be "only with N+ players", so one theme covers several player counts. The dashboard shows which counts a theme supports.
