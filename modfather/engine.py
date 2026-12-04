@@ -65,6 +65,7 @@ class Game:
     deadline: float | None = None        # end of the current day / night-action deadline (unix time)
     actions_closed: bool = False         # night actions locked (deadline passed or host closed them)
     reminders_sent: list = field(default_factory=list)   # hours-before already announced this phase
+    assistant_grants: list = field(default_factory=list)
     announcement_drafts: dict = field(default_factory=dict)
     applied_nights: list = field(default_factory=list)
     winners: list = field(default_factory=list)
@@ -118,7 +119,7 @@ class Game:
         return f"{p.name} ({self.character(p)})"
 
     def find(self, text: str, alive_only: bool = True) -> Player | None:
-        """Resolve free text (name, character, or mention) to a player."""
+        """Resolve a public player name, id or mention without probing secret characters."""
         t = text.strip().lower().lstrip("@")
         if t.startswith("<@") and t.endswith(">"):
             t = t.strip("<@!>")
@@ -126,21 +127,48 @@ class Game:
         for p in pool:
             if t == str(p.user_id):
                 return p
-        exact = [p for p in pool if t in (p.name.lower(), self.character(p).lower())]
+        exact = [p for p in pool if t == p.name.lower()]
         if len(exact) == 1:
             return exact[0]
-        partial = [p for p in pool if p.name.lower().startswith(t)
-                   or self.character(p).lower().startswith(t)]
+        partial = [p for p in pool if p.name.lower().startswith(t)]
         if len(partial) == 1:
             return partial[0]
-        partial = [p for p in pool if t in p.name.lower() or t in self.character(p).lower()]
+        partial = [p for p in pool if t in p.name.lower()]
         return partial[0] if len(partial) == 1 else None
 
     def log(self, text: str) -> None:
         self.history.append({"t": time.time(), "day": self.day, "phase": self.phase, "text": text})
 
     # ------------------------------------------------------------ signups
+    def assign_assistant(self, uid: int, scope: str, target=None):
+        p = self.player(uid)
+        if uid == self.host_id:
+            raise GameError("The GM already has access.")
+        if (uid in self.signups and self.phase == SIGNUPS) or (p and p.alive):
+            raise GameError("A living player or signup cannot be an assistant in this game.")
+        if scope not in ("gm", "player", "faction"):
+            raise GameError("Choose GM, player or faction assistance.")
+        if scope == "gm" and p:
+            raise GameError("A dead player can receive scoped player/faction support, not the whole setup.")
+        if scope == "player":
+            target_player = self.require_player(int(target))
+            target = target_player.user_id
+        if scope == "faction":
+            fac = next((f for f in self.theme["factions"] if f["name"] == target), None)
+            if not fac or fac["kind"] == "town":
+                raise GameError("Choose a non-Town faction.")
+        if scope == "gm":
+            target = None
+        grant = {"user_id": uid, "scope": scope, "target": target}
+        if grant not in self.assistant_grants:
+            self.assistant_grants.append(grant)
+
+    def remove_assistant(self, uid: int):
+        self.assistant_grants = [a for a in self.assistant_grants if a["user_id"] != uid]
+
     def join(self, uid: int, name: str) -> None:
+        if any(a["user_id"] == uid for a in self.assistant_grants):
+            raise GameError("Assistants cannot join as players in the same game.")
         if self.phase != SIGNUPS:
             raise GameError("Signups are closed. Use /sub join to go on the substitute list.")
         if uid in self.signups:
@@ -221,6 +249,8 @@ class Game:
         p = self.require_player(old_uid, alive=False)
         if not p.alive:
             raise GameError(f"{p.name} is dead; dead players aren't replaced.")
+        if any(a["user_id"] == new_uid for a in self.assistant_grants):
+            raise GameError("An assistant cannot replace a player in this game.")
         if self.player(new_uid):
             raise GameError("That person is already in this game.")
         old_key, new_key = str(old_uid), str(new_uid)
@@ -228,6 +258,11 @@ class Game:
         p.replaced.append(old_uid)
         p.user_id, p.name, p.needs_replacement = new_uid, new_name, False
         self.players[new_key] = p
+        if "player:" + old_key in self.channels:
+            self.channels["player:" + new_key] = self.channels.pop("player:" + old_key)
+        for grant in self.assistant_grants:
+            if grant["scope"] == "player" and grant["target"] == old_uid:
+                grant["target"] = new_uid
         if old_key in self.votes:
             self.votes[new_key] = self.votes.pop(old_key)
         for voter, target in list(self.votes.items()):
@@ -277,6 +312,8 @@ class Game:
         return p
 
     def revive(self, uid: int) -> Player:
+        if any(a["user_id"] == uid for a in self.assistant_grants):
+            raise GameError("Remove this player’s assistant access before reviving them.")
         p = self.player(uid)
         if p is None:
             raise GameError("That person isn't in this game.")
@@ -568,10 +605,8 @@ class Game:
     def claim(self, uid: int, character: str = "", role: str = "", note: str = "") -> dict:
         """Record a public claim: character only, role only, or both.
 
-        Names are matched to the theme where possible. Using the theme's character/role
-        pairs, a character-only claim implies that character's role and a role-only claim
-        implies the character(s) holding it. A claim of both that doesn't match a pair in
-        play is marked inconsistent (it may be a fake claim, or a closed setup).
+        Record only what the player stated. Never verify a claim against secret roles,
+        infer an unclaimed character/role, or expose whether a role exists in the setup.
         """
         p = self.require_player(uid)
         if self.phase in (SIGNUPS, ENDED):
@@ -579,33 +614,10 @@ class Game:
         character, role, note = character.strip()[:80], role.strip()[:80], note.strip()[:300]
         if not (character or role):
             raise GameError("Claim a character, a role, or both.")
-        slots = self.slots_in_play()
-        all_slots = self.theme["slots"]
-        char_names = [s["character"] for s in all_slots]
-        role_names = sorted({self._slot_role_name(s) for s in all_slots} |
-                            {themes.slot_role(self.theme, s)["base_name"] for s in all_slots})
-        char_c = self._match(character, char_names) if character else None
-        role_c = self._match(role, role_names) if role else None
-        if role_c:  # normalise base names to the name the setup shows
-            for s in all_slots:
-                r = themes.slot_role(self.theme, s)
-                if role_c in (r["name"], r["base_name"]):
-                    role_c = r["name"]
-                    break
-        c = {"character": char_c or character, "role": role_c or role, "note": note,
-             "character_known": bool(char_c) if character else None,
-             "role_known": bool(role_c) if role else None,
+        c = {"character": character, "role": role, "note": note,
+             "character_known": None, "role_known": None,
              "implied_role": "", "implied_characters": [], "consistent": None,
              "day": self.day, "phase": self.phase, "t": time.time()}
-        if char_c and not role:
-            slot = next((s for s in slots if s["character"] == char_c), None)
-            if slot:
-                c["implied_role"] = self._slot_role_name(slot)
-        if role_c and not character:
-            c["implied_characters"] = [s["character"] for s in slots if self._slot_role_name(s) == role_c]
-        if char_c and role_c:
-            slot = next((s for s in slots if s["character"] == char_c), None)
-            c["consistent"] = bool(slot) and self._slot_role_name(slot) == role_c
         self.claims[str(p.user_id)] = c
         self.claim_log.append({"user_id": p.user_id, "name": p.name, **c})
         self.log(f"{p.name} claimed " + " / ".join(x for x in (c["character"], c["role"]) if x))
@@ -629,9 +641,8 @@ class Game:
         """Living players whose claims collide.
 
         {"characters": {name: [uid, ...]}, "roles": {name: ([uid, ...], copies_in_play)}}
-        A character is contested when two living players claim it (directly, or via a
-        role only that character has). A role is contested when more living players claim
-        it than there are copies of it in play.
+        Highlight overlapping explicit claims and publicly dead characters. Role copy
+        counts are always None: the bot does not confirm the secret setup.
         """
         living = {str(p.user_id) for p in self.living()}
         chars: dict[str, list[int]] = {}
@@ -639,28 +650,17 @@ class Game:
         for uid_s, c in self.claims.items():
             if uid_s not in living:
                 continue
-            ch = self.claimed_character(c)
+            ch = c.get("character", "")
             if ch:
                 chars.setdefault(ch, []).append(int(uid_s))
-            r = c.get("role") or c.get("implied_role")
+            r = c.get("role")
             if r:
                 roles.setdefault(r, []).append(int(uid_s))
-        slots = self.slots_in_play()
-        copies = {}
-        for s in slots:
-            n = self._slot_role_name(s)
-            copies[n] = copies.get(n, 0) + 1
-        # dead players' revealed slots use up copies too
-        for p in self.players.values():
-            if not p.alive and self.reveal_mode(p) == "role":
-                n = self.role(p)["name"]
-                copies[n] = copies.get(n, 0) - 1
         out_c = {k: v for k, v in chars.items() if len(v) > 1}
         for p in self.players.values():   # a dead player's character is always revealed
             if not p.alive and chars.get(self.character(p)):
                 out_c[self.character(p)] = chars[self.character(p)]
-        out_r = {k: (v, max(copies.get(k, 0), 0)) for k, v in roles.items()
-                 if len(v) > max(copies.get(k, 0), 0) and k in copies}
+        out_r = {k: (v, None) for k, v in roles.items() if len(v) > 1}
         return {"characters": out_c, "roles": out_r}
 
     # ------------------------------------------------------------ night actions
@@ -674,7 +674,7 @@ class Game:
         return None
 
     def action_options(self, p: Player) -> list[dict]:
-        configured = self.slot(p).get("night_actions")
+        configured = self.role(p).get("night_actions")
         if configured:
             return configured
         role = self.role(p)

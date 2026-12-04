@@ -45,7 +45,7 @@ def missing_actions(g: Game) -> list[str]:
 
 def _out_of_shots(g: Game, p) -> bool:
     traits = g.role(p)["traits"]
-    n = None if g.slot(p).get("night_actions") else g.shots_allowed(traits)
+    n = None if g.role(p).get("night_actions") else g.shots_allowed(traits)
     if n is not None and p.shots_used >= n:
         return True
     night = g.night_number()
@@ -58,7 +58,7 @@ def _out_of_shots(g: Game, p) -> bool:
 
 def _count_lines(g: Game, snap: dict) -> list[str]:
     def char(slot):
-        return f" ({g.theme['slots'][slot]['character']})" if slot is not None else ""
+        return f" ({g.theme['slots'][slot]['character']})" if slot is not None and (g.phase == ENDED or (g.slot_holder(slot) and not g.slot_holder(slot).alive)) else ""
     lines = []
     for row in snap["rows"]:
         who = "No Lynch" if row["target_slot"] is None else row["target_name"] + char(row["target_slot"])
@@ -147,7 +147,7 @@ def vote_stats(g: Game, scope: str = "final", everything: bool = False) -> str:
         p = g.slot_holder(st["slot"])
         ch = g.theme["slots"][st["slot"]]["character"]
         nm = (p.name if p else "?") + (" †" if p and not p.alive else "")
-        label = f"{nm} ({ch})"
+        label = f"{nm} ({ch})" if everything or g.phase == ENDED or (p and not p.alive) else nm
         if len(label) > name_w:
             label = label[:name_w - 1] + "…"
         pct = f"{st['mafia_pct']}%" if st["mafia_pct"] is not None else "—"
@@ -162,9 +162,7 @@ def vote_stats(g: Game, scope: str = "final", everything: bool = False) -> str:
 
 def teammates(g: Game, p) -> list[str]:
     fac = g.faction_of(p)
-    if fac["kind"] == "town" and not fac["chat"]:
-        return []
-    if fac["kind"] == "third_party" and not fac["chat"]:
+    if fac["kind"] == "town":
         return []
     return [f"{g.label(q)} — {g.role(q)['full_name']}" for q in g.players.values()
             if q.user_id != p.user_id and g.slot(q)["faction"] == g.slot(p)["faction"]]
@@ -187,7 +185,7 @@ def role_card(g: Game, p) -> dict:
         fields += [("Role", role["full_name"]), ("Faction", slot["faction"]),
                    ("Ability", role["description"] or "*Your host will give you the details of this role.*")]
     ab = role["ability"]
-    if slot.get("night_actions"):
+    if role.get("night_actions"):
         fields.append(("Night actions", "Choose ONE action per night with `/action action:`. Choosing another replaces it. "
                        "Use `/abilities` for your complete menu and remaining uses. "
                        "`/unaction` cancels your choice. Uses are spent when the host applies the night, even if blocked. "
@@ -217,25 +215,16 @@ def role_card(g: Game, p) -> dict:
     if role["vote_weight"] != 1:
         fields.append(("Vote", "You can't vote." if role["vote_weight"] == 0
                        else f"Your vote counts {role['vote_weight']} times."))
+    if g.channels.get(f"player:{p.user_id}"):
+        room_id = g.channels[f"player:{p.user_id}"]
+        fields.append(("Private GM channel", f"<#{room_id}> — discuss the game with the GM and assistants assigned to you. Role messages, results and submitted actions are copied here."))
     return {"title": f"You are {g.character(p)}", "color": fac.get("color", "#888888"),
             "description": body[:4000], "fields": fields}
 
 
 def claim_text(g: Game, c: dict) -> str:
     """'Dr. Melfi → Doctor', 'Doctor → Dr. Melfi', 'Tony / Godfather', with flags."""
-    if c.get("character") and c.get("role"):
-        text = f"{c['character']} / {c['role']}"
-        if c.get("consistent") is False:
-            text += " ⚠️*not a pair in this setup*"
-    elif c.get("character"):
-        text = c["character"] + (f" → {c['implied_role']}" if c.get("implied_role") else "")
-    else:
-        imp = c.get("implied_characters") or []
-        text = c["role"] + (f" → {', '.join(imp)}" if imp and len(imp) <= 3 else "")
-    unknown = [x for x, k in (("character", c.get("character_known")), ("role", c.get("role_known")))
-               if k is False]
-    if unknown and g.theme["settings"]["public_roster"]:
-        text += f" ❓*{' & '.join(unknown)} not in setup*"
+    text = " / ".join(x for x in (c.get("character"), c.get("role")) if x)
     if c.get("note"):
         text += f" — “{c['note']}”"
     return text
@@ -254,7 +243,7 @@ def counterclaim_lines(g: Game, only_uid: int | None = None) -> list[str]:
         if only_uid is not None and only_uid not in uids:
             continue
         who = ", ".join(g.players[str(u)].name for u in uids)
-        lines.append(f"⚔️ **{role}** claimed by {who} ({copies} left in setup)")
+        lines.append(f"⚔️ **{role}** claimed by {who} (overlapping claims; setup not confirmed)")
     return lines
 
 
@@ -290,7 +279,7 @@ def status(g: Game) -> str:
     else:
         alive = g.living()
         lines.append(f"Alive ({len(alive)}): " + ", ".join(
-            g.label(p) + (" ⚠️needs replacement" if p.needs_replacement else "") for p in alive))
+            p.name + (" ⚠️needs replacement" if p.needs_replacement else "") for p in alive))
         dead = [p for p in g.players.values() if not p.alive]
         if dead:
             lines.append("Dead: " + "; ".join(f"{p.name} — {g.flip_text(p)} ({p.death})" for p in dead))

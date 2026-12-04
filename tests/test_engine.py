@@ -274,7 +274,7 @@ def test_round_trip_serialization():
 
 def test_find_by_character_and_name():
     g = started()
-    assert g.find("sherl").user_id == 4
+    assert g.find("sherl") is None  # Secret character names are not a targeting oracle.
     assert g.find("P5").user_id == 5
     assert g.find("<@6>").user_id == 6
 
@@ -283,34 +283,34 @@ def test_find_by_character_and_name():
 from modfather import render  # noqa: E402
 
 
-def test_claim_character_only_implies_role():
+def test_claim_character_only_does_not_reveal_role():
     g = started()
     c = g.claim(3, character="doc")          # prefix match to "Doc"
-    assert c["character"] == "Doc" and c["implied_role"] == "Doctor" and c["role"] == ""
-    assert "Doc → Doctor" in render.claims_board(g)
+    assert c["character"] == "doc" and c["implied_role"] == "" and c["role"] == ""
+    assert "Doctor" not in render.claims_board(g)
 
 
-def test_claim_role_only_implies_character():
+def test_claim_role_only_does_not_reveal_character():
     g = started()
     c = g.claim(4, role="cop")
-    assert c["role"] == "Cop" and c["implied_characters"] == ["Sherlock"]
+    assert c["role"] == "cop" and c["implied_characters"] == []
 
 
 def test_claim_both_consistency():
     g = started()
-    assert g.claim(4, character="Sherlock", role="Cop")["consistent"] is True
+    assert g.claim(4, character="Sherlock", role="Cop")["consistent"] is None
     c = g.claim(1, character="Bob", role="Doctor")
-    assert c["consistent"] is False
-    assert "not a pair" in render.claim_text(g, c)
+    assert c["consistent"] is None
+    assert "not a pair" not in render.claim_text(g, c)
 
 
 def test_counterclaims_character_and_role():
     g = started()
-    g.claim(3, role="Doctor")                 # implies Doc
-    g.claim(1, character="Doc")               # godfather fakeclaims Doc
+    g.claim(3, character="Doc", role="Doctor")
+    g.claim(1, character="Doc", role="Doctor")
     cc = g.counterclaims()
     assert sorted(cc["characters"]["Doc"]) == [1, 3]
-    assert sorted(cc["roles"]["Doctor"][0]) == [1, 3] and cc["roles"]["Doctor"][1] == 1
+    assert sorted(cc["roles"]["Doctor"][0]) == [1, 3] and cc["roles"]["Doctor"][1] is None
     assert any("Doc" in ln for ln in render.counterclaim_lines(g, 1))
     assert render.counterclaim_lines(g, 5) == []
 
@@ -325,7 +325,7 @@ def test_claiming_dead_characters_flagged():
 def test_claim_unknown_names_kept_and_history():
     g = started()
     c = g.claim(2, character="Batman")
-    assert c["character"] == "Batman" and c["character_known"] is False
+    assert c["character"] == "Batman" and c["character_known"] is None
     g.claim(2, role="Vigilante")
     g.unclaim(2)
     board = render.claims_board(g, history=True)
@@ -393,7 +393,7 @@ def test_day_records_and_votecount_for_past_days():
     g.start_night(); g.start_day()
     g.vote(1, 2)
     live = render.votecount(g)                 # today, live
-    assert "Vote count — Day 2" in live and "P2 (Paulie)" in live
+    assert "Vote count — Day 2" in live and "P2" in live and "Paulie" not in live
     past = render.votecount(g, 1)
     assert "Final vote count — Day 1" in past and "P5 (Frank)" in past and "deadline passed" in past
     assert "P1, P2" in past
