@@ -89,7 +89,7 @@ def make_app(store, access) -> web.Application:
     async def generate_theme(request):
         gid = await require_guild(request)
         uid = current_user(request)["id"]
-        count, description = generator.inputs(await read_json(request))
+        count, description, factions, required_roles = generator.inputs(await read_json(request))
         key = (gid, uid)
         if key in generation_busy or time.monotonic() - generation_last.get(key, -1000) < 60:
             return web.json_response({"error": "Please wait a minute between theme generations."}, status=429)
@@ -98,7 +98,7 @@ def make_app(store, access) -> web.Application:
         generation_busy.add(key)
         generation_last[key] = time.monotonic()
         try:
-            return web.json_response(await generator.generate(count, description))
+            return web.json_response(await generator.generate(count, description, factions, required_roles))
         except generator.GenerationError as error:
             return web.json_response({"error": str(error)}, status=503)
         finally:
