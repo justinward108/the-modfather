@@ -104,7 +104,7 @@ const $ = (s, el=document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const S = {user:null, guilds:[], gid:null, themes:[], theme:null, saved:null, catalog:null,
            view:"themes", games:[], msg:null, preview:null, picker:null,
-           generation:{players:9, description:"", factions:[], required_roles:[], busy:false, error:null},
+           generation:{players:9, description:"", factions:[], required_roles:[], vanilla_townies:"", one_use_roles:"", busy:false, error:null},
            revision:{text:"", busy:false, error:null}, revisionUndo:null};
 
 async function api(path, opts={}) {
@@ -173,6 +173,8 @@ function renderMain() {
       <p>Describe the setting and the kind of game you want. AI will draft characters, roles, actions, private role messages and day/night announcements for you to edit.</p>
       <div class="field"><label for="genPlayers">Number of players</label><input id="genPlayers" type="number" min="5" max="30" step="1" value="${g.players}" ${g.busy?"disabled":""}></div>
       <div class="field"><label for="genDescription">What kind of game?</label><textarea id="genDescription" rows="6" maxlength="2000" ${g.busy?"disabled":""} placeholder="A beginner-friendly mystery aboard a spaceship for 9 players, with a small Mafia team, a detective and a doctor. Keep most roles simple.">${esc(g.description)}</textarea></div>
+      <div class="grid2">${[["vanilla_townies","Minimum Vanilla Townies"],["one_use_roles","Minimum one-use roles"]].map(([key,label])=>`<div class="field"><label for="gen_${key}">${label} (optional)</label><input id="gen_${key}" data-genmix="${key}" type="number" min="0" max="30" placeholder="Let AI choose" value="${g[key]}" ${g.busy?"disabled":""}></div>`).join("")}</div>
+      <p>Vanilla Townies have no night action. A one-use role has one action that can be attempted once in the game. These are minimum numbers of separate player slots; blank lets AI choose.</p>
       <fieldset ${g.busy?"disabled":""}><legend>Factions (optional)</legend>
         ${["Town","Mafia","Third Party"].map(f=>`<label style="display:inline-block;margin:8px 16px 8px 0"><input type="checkbox" data-genfaction="${f}" ${g.factions.includes(f)?"checked":""}> ${f}</label>`).join("")}
         <p>Leave blank for AI choice, or choose Town and at least one opposing faction. Every selected faction will have players. Third Party adds independent killers.</p>
@@ -255,6 +257,8 @@ function slotControls(s, i) {
     <div class="settings" style="margin:12px 0">
     <div class="field"><label>Death reveal for this character</label>${select("reveal_on_death", [["inherit","Use theme setting"],["role","Character, role & faction"],["alignment","Character & faction"],["none","Character only — hide role & faction"]], s.reveal_on_death||"inherit")}</div>
     <div class="field"><label>Killing third-party win condition</label>${select("killer_win", [["legacy","Existing rule: alone or 1-on-1"],["sole_survivor","Sole survivor only"],["kill_goal","Reach a personal kill total while alive"]], s.killer_win||"legacy")}</div>
+    <label class="chk"><input type="checkbox" data-resurrection="${i}" ${s.auto_resurrect?"checked":""}> Automatically resurrect at the next dawn, once per game</label>
+    <p>Normal lynches and night deaths trigger this return. GM kills and modkills bypass it. While awaiting dawn, the player cannot vote, act, assist or enter dead chat. Remaining action uses are retained.</p>
     <div class="field"><label>Personal kills required (kill-total mode)</label><input aria-label="Kill goal" type="number" min="1" max="1000000" data-s="${i}:kill_goal" value="${s.kill_goal??3}"></div></div>
     <h3>Available night actions</h3><p>Choose <b>one action per night</b>. Each has its own use pool. Blank uses = unlimited; 1 = one-off, 2 = twice, or enter another whole number. Uses are spent when the host applies the night, even if blocked.</p>
     <p>${s.night_actions?.length ? "This menu replaces the role’s single default action. Include every ability the player should retain." : (inherited.length ? "Inherited from the custom role. Editing here makes a separate menu for this character." : "Currently uses the role’s default ability and shot modifiers. Adding an action keeps that ability in the menu.")}</p>
@@ -501,6 +505,7 @@ document.addEventListener("toggle", e => {
 document.addEventListener("input", e => {
   const el = e.target, t = S.theme;
   if (el.id === "genDescription") { S.generation.description = el.value; return; }
+  if (el.dataset.genmix) { S.generation[el.dataset.genmix]=el.value; return; }
   if (el.id === "revisionText") { S.revision.text=el.value; return; }
   if (el.id === "genPlayers") { S.generation.players = Number(el.value); return; }
   if (el.id === "pq") { S.picker.q = el.value; const pos = el.selectionStart; renderPicker(); const n = $("#pq"); n.focus(); n.setSelectionRange(pos,pos); return; }
@@ -536,6 +541,7 @@ document.addEventListener("change", async e => {
   if (el.id === "ptag") { S.picker.tag = el.value; renderPicker(); return; }
   if (el.id === "pauto") { S.picker.autoOnly = el.checked; renderPicker(); return; }
   if (!t) return;
+  if (el.dataset.resurrection !== undefined) { t.slots[+el.dataset.resurrection].auto_resurrect=el.checked; changed(); return; }
   if (el.dataset.visibility) { t.visibility = el.value; changed(true); }
   else if (el.dataset.addmod && el.value) { const i = +el.dataset.addmod; t.slots[i].modifiers = [...(t.slots[i].modifiers||[]), el.value]; changed(true); }
   else if (el.dataset.s && el.tagName === "SELECT") { const [i,k] = el.dataset.s.split(":"); t.slots[+i][k] = el.value; changed(true); }
@@ -598,7 +604,7 @@ document.addEventListener("click", async e => {
     const gid = S.gid;
     g.busy = true; g.error = null; renderMain();
     try {
-      const result = await api(`/api/guilds/${gid}/generate-theme`, {method:"POST", body:JSON.stringify({players:g.players, description:g.description, factions:g.factions, required_roles:g.required_roles})});
+      const result = await api(`/api/guilds/${gid}/generate-theme`, {method:"POST", body:JSON.stringify({players:g.players, description:g.description, factions:g.factions, required_roles:g.required_roles, vanilla_townies:g.vanilla_townies, one_use_roles:g.one_use_roles})});
       if (S.gid !== gid || S.view !== "generate") return;
       S.theme = result.theme; S.saved = "{}"; S.view = "themes";
       S.msg = {kind:"ok", text:"AI draft — review before saving. GM notes: " + result.review_notes};

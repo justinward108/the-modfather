@@ -117,6 +117,8 @@ Optional controls let you narrow the draft:
 
 The resulting draft is editable. Review the private GM notes, every role PM, action limits and win condition. The generator checks structure and supported mechanics; it does not establish that a setup is balanced or that all prose is consistent. Generated setups require Town to outnumber all opposition combined.
 
+Use **Minimum Vanilla Townies** and **Minimum one-use roles** if you want guaranteed minimum counts. Blank lets AI choose. These reserve distinct player slots: a Vanilla Townie has no action, while a one-use role has one action with one attempt across the game. The generator rejects a draft that omits the requested minima. Check that your required roles and faction choices leave enough seats for the requested mix.
+
 ### Change a draft with another AI request
 
 Open the theme and use **Update with AI**. Describe a specific change:
@@ -186,6 +188,14 @@ An action menu can contain several named actions, each with its own use pool. Fo
 The resolver’s order is commute; jail/roleblock; bus drive; redirect; protection; kills; investigations. Jail/roleblock effects are processed together: a blocked roleblocker’s block still lands. Relevant supported modifiers and passives can alter results, so review the preview rather than calculating from prose alone.
 
 Manual effects appear under **Needs your ruling**. The bot records the request; it does not automatically invent a resolution. Decide the effect, communicate any private result yourself and make supported state changes with host commands. If a mechanic cannot be represented by the bot’s controls, track it yourself and explain the procedure to the affected players before play.
+
+### Automatic resurrection
+
+In a character’s expanded mechanics controls, enable **Automatically resurrect at the next dawn, once per game**, then save before creating the game. A normal lynch or night death consumes that character slot’s one return and schedules it for the next dawn. A night death returns during that same dawn transition; a daytime death waits through the following night. Applying the night processes returns before checking wins. Previewing does not consume the return.
+
+While waiting, the player is dead: they cannot vote, act, be assigned as an assistant, take a replacement slot or enter dead chat. Their normal death reveal still occurs and cannot be retracted. At dawn, the bot announces the return and restores living/faction permissions. Uses and other role state do not reset, and replacement occupants inherit whether the slot has already spent its return. Pending returns delay automatic win checks; the GM can still deliberately end a game manually.
+
+Immediate GM kills, queued GM dawn kills and modkills bypass automatic resurrection. A deliberate `/host revive` can bring a pending player back early, clearing the pending return without restoring the spent resurrection. This is a passive character mechanic, not an extra night action. Its rules are included in the player’s role card.
 
 ## Rules, deadlines and win conditions
 

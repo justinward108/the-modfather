@@ -4,6 +4,8 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 
 **Hosting a game? Read the [GM’s Guide to The Modfather](docs/GM_GUIDE.md)** — theme design, AI drafts and revisions, private designs, running days/nights, interventions, a Star Wars Mafia walkthrough and the complete command reference. No server setup required.
 
+**New to playing? Read the [beginner’s player guide](docs/PLAYER_GUIDE.md)** — Town, Mafia and independent play, voting, actions, claims and fair play, without setup spoilers.
+
 - **Themes.** Each faction's roster is a list of character + role pairs ("Dr. Melfi — Doctor"). Roles come from the full Mafia Universe role database (all 475) or are custom roles you write. You can set modifiers (Bulletproof, 1-Shot, Strongman, Ninja…), vote weight and the role PM per character.
 - **Role PMs.** Every role has a starter role PM. One click drops a full draft into a character's PM, with placeholders for the character, role and faction and a spot for the character blurb. The GM edits it, and that edited text is what the player gets by DM.
 - **Flexible player counts.** Any slot can be "only with N+ players", so one theme covers several player counts. The dashboard shows which counts a theme supports.
@@ -199,6 +201,8 @@ The server owner enables this by adding `OPENAI_API_KEY` to `/opt/modfather/app/
 Generation allows one request per minute per runner/server and two simultaneous requests across the bot. It times out after 150 seconds, does not retry paid requests automatically, and leaves existing saved designs untouched if the provider refuses, fails, or returns an invalid draft. The rest of the dashboard works without an API key.
 
 ### Moderator controls
+
+Character mechanics also include **Automatically resurrect at the next dawn, once per game**. Normal lynches and night deaths schedule the return; host kills/modkills bypass it. Pending players are denied dead chat and cannot act, assist or enter another replacement slot. Returns happen before dawn win checks, retain used shots and persist through restarts; the spent return follows the slot through replacements. See the [GM guide](docs/GM_GUIDE.md#automatic-resurrection).
 
 At the top of an open theme, **Manage this theme** contains **Who can see this design?**, **Save theme / Save changes**, and **Delete theme / Discard draft**. Select **Private — only me** or **Shared — this server’s game runners**, then save. Only the creator can change a saved design's visibility; other runners can make their own copy. Deleting a saved design asks for confirmation and does not change games already created from it.
 
