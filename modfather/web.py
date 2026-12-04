@@ -95,6 +95,13 @@ def make_app(store, access) -> web.Application:
                                     content_type="application/json")
         return gid
 
+    async def accessible_theme(request, gid):
+        theme = await store.get_theme(gid, request.match_info["tid"])
+        if not theme or not themes.can_access(theme, current_user(request)["id"]):
+            # Do not reveal whether another runner's private theme exists.
+            raise web.HTTPNotFound()
+        return theme
+
     async def read_json(request) -> dict:
         try:
             return await request.json()
@@ -161,20 +168,20 @@ def make_app(store, access) -> web.Application:
         gid = await require_guild(request)
         out = []
         for t in await store.list_themes(gid):
-            out.append({"id": t["id"], "name": t["name"], "slots": len(t["slots"])})
+            if themes.can_access(t, current_user(request)["id"]):
+                out.append({"id": t["id"], "name": t["name"], "slots": len(t["slots"]),
+                            "visibility": t.get("visibility", "shared"), "owner_id": t.get("owner_id")})
         return web.json_response(out)
 
     async def get_theme(request):
         gid = await require_guild(request)
-        t = await store.get_theme(gid, request.match_info["tid"])
-        if not t:
-            raise web.HTTPNotFound()
-        return web.json_response(t)
+        return web.json_response(await accessible_theme(request, gid))
 
     async def create_theme(request):
         gid = await require_guild(request)
         body = await read_json(request)
         body["id"] = themes.new_theme()["id"]
+        body["owner_id"] = str(current_user(request)["id"])
         t = themes.validate(body)
         await store.save_theme(gid, t)
         return web.json_response(t, status=201)
@@ -182,16 +189,20 @@ def make_app(store, access) -> web.Application:
     async def put_theme(request):
         gid = await require_guild(request)
         tid = request.match_info["tid"]
-        if not await store.get_theme(gid, tid):
-            raise web.HTTPNotFound()
+        existing = await accessible_theme(request, gid)
         body = await read_json(request)
         body["id"] = tid
+        body["owner_id"] = existing.get("owner_id")
+        if (body.get("visibility", "shared") != existing.get("visibility", "shared")
+                and str(existing.get("owner_id")) != str(current_user(request)["id"])):
+            raise web.HTTPForbidden(text=json.dumps({"error": "Only the creator can change visibility. Make your own copy of an older shared theme."}), content_type="application/json")
         t = themes.validate(body)
         await store.save_theme(gid, t)
         return web.json_response(t)
 
     async def delete_theme(request):
         gid = await require_guild(request)
+        await accessible_theme(request, gid)
         await store.delete_theme(gid, request.match_info["tid"])
         return web.json_response({"ok": True})
 
@@ -214,10 +225,20 @@ def make_app(store, access) -> web.Application:
                 out[str(i)] = themes.starter_pm(t, slot)
         return web.json_response(out)
 
+    async def announcement_preview(request):
+        body = await read_json(request)
+        preview = themes.render_announcement(body.get("text", ""), {
+            "theme": themes._s(body.get("theme", "Your theme"), "Theme", 100),
+            "day": 2, "alive": 7, "majority": 4, "deadline": "[sample phase deadline]",
+        })
+        return web.json_response({"preview": preview})
+
     async def list_games(request):
         gid = await require_guild(request)
         out = []
         for g in await store.guild_games(gid):
+            if not themes.can_access(g["theme"], current_user(request)["id"]) and str(g["host_id"]) != str(current_user(request)["id"]):
+                continue
             out.append({"id": g["id"], "theme": g["theme"]["name"], "phase": g["phase"],
                         "day": g["day"], "players": len(g["players"]) or len(g["signups"]),
                         "alive": sum(1 for p in g["players"].values() if p["alive"]),
@@ -232,6 +253,7 @@ def make_app(store, access) -> web.Application:
     app.router.add_get("/api/me", me)
     app.router.add_get("/api/catalog", get_catalog)
     app.router.add_post("/api/preview", preview)
+    app.router.add_post("/api/announcement-preview", announcement_preview)
     app.router.add_post("/api/starter-pms", starter_pms)
     app.router.add_get("/api/guilds/{gid}/themes", list_themes)
     app.router.add_post("/api/guilds/{gid}/themes", create_theme)

@@ -36,8 +36,8 @@ aside h3{font-size:12px;text-transform:uppercase;letter-spacing:1px;color:var(--
 .tlist button.on{background:var(--panel2);border-color:#5a4f62}
 .tlist small{color:var(--mute)}
 main{padding:20px 24px 120px;max-width:1500px;min-width:0}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:16px}
-.card h2{font-size:15px;margin:0 0 12px;display:flex;align-items:center;gap:8px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:16px;overflow-x:auto}
+.card h2{font-size:15px;margin:0 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .card h2 .sp{flex:1}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .field label{display:block;font-size:12px;color:var(--mute);margin-bottom:4px}
@@ -85,6 +85,8 @@ td input{width:100%}
 .foot{color:var(--mute);font-size:12px;margin-top:30px}
 details summary{cursor:pointer;color:var(--mute);font-size:12px}
 .mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.slot-controls{width:min(100%,calc(100vw - 100px));white-space:normal}
+.slot-controls .settings{grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr))}
 @media (max-width:900px){.layout{grid-template-columns:1fr}aside{border-right:none;border-bottom:1px solid var(--line)}.bar{left:0}.grid2{grid-template-columns:1fr}}
 </style>
 </head>
@@ -143,11 +145,11 @@ function render() {
     return;
   }
   if (!S.guilds.length) {
-    $("#app").innerHTML = `<div class="center"><h2>No servers to manage</h2><p style="color:var(--mute);max-width:520px">You need <b>Manage Server</b> (or the bot's admin role set with <span class="mono">/mafia config</span>) on a server the bot is in.</p></div>`;
+    $("#app").innerHTML = `<div class="center"><h2>No servers to manage</h2><p style="color:var(--mute);max-width:520px">You need the <b>host role</b>, <b>Manage Server</b>, or the bot's admin role set with <span class="mono">/mafia config</span>) on a server the bot is in.</p></div>`;
     return;
   }
   const guildSel = `<select id="guild" style="width:100%">${S.guilds.map(g => `<option value="${g.id}" ${g.id===S.gid?"selected":""}>${esc(g.name)}</option>`).join("")}</select>`;
-  const tl = S.themes.map(t => `<button data-open="${t.id}" class="${S.theme && S.theme.id===t.id ? "on":""}">${esc(t.name)}<br><small>${t.slots} slots</small></button>`).join("") || `<div style="color:var(--mute);font-size:13px">No themes yet.</div>`;
+  const tl = S.themes.map(t => `<button data-open="${t.id}" class="${S.theme && S.theme.id===t.id ? "on":""}">${esc(t.name)}<br><small>${t.slots} slots${t.visibility==="private"?" · Private":""}</small></button>`).join("") || `<div style="color:var(--mute);font-size:13px">No themes yet.</div>`;
   $("#app").innerHTML = `<div class="layout">
     <aside>
       <h3>Server</h3>${guildSel}
@@ -169,11 +171,17 @@ function renderMain() {
   <div class="card"><div class="grid2">
     <div class="field"><label>Theme name</label><input data-k="name" value="${esc(t.name)}" maxlength="100"></div>
     <div class="field"><label>Description (shown on the signup post)</label><input data-k="description" value="${esc(t.description)}" maxlength="2000"></div>
+    <div class="field"><label>Design visibility</label><select data-visibility="true" ${t.owner_id && String(t.owner_id)!==String(S.user.id)?"disabled":""}>
+      <option value="shared" ${t.visibility!=="private"?"selected":""}>Shared with this server’s game runners</option>
+      <option value="private" ${t.visibility==="private"?"selected":""}>Private — only me</option></select>
+      <small>Private designs are hidden from other runners, including dashboard admins. Existing games and open rosters may already have made details public. For an older unowned theme, make your own copy first.</small>
+      <button id="copyTheme">Make my own copy</button></div>
   </div></div>
   ${slotsHTML()}
   ${factionsHTML()}
   ${customHTML()}
   ${settingsHTML()}
+  ${announcementsHTML()}
   <div class="foot">Role names and type tags come from the <a href="${esc(S.catalog.source_url)}" target="_blank" rel="noopener">Mafia Universe role database</a>. Roles without a description show “No description yet” — write the role PM text yourself in the slot (“PM text”).
   <br><button class="ghost" id="delTheme" style="color:var(--bad);margin-top:10px;padding-left:0">Delete this theme</button></div>`;
 }
@@ -199,6 +207,38 @@ function pmEditor(s, i, r) {
       <div style="color:var(--mute);font-size:11px;margin-top:4px">Placeholders: <span class="mono">{character} {role} {faction} {player}</span>. Lines with <span class="mono">[GM: …]</span> are never sent. The bot adds how to act, teammates and vote weight below the PM.</div></div>
       <div><div style="color:var(--mute);font-size:11px;margin-bottom:4px">What the player sees</div>${preview || `<div class="pmprev" style="color:var(--mute)">—</div>`}</div></div>` : ""}`;
 }
+function slotControls(s, i) {
+  const select = (key, options, current) => `<select aria-label="${key}" data-s="${i}:${key}">${options.map(([v,l]) => `<option value="${v}" ${v===current?"selected":""}>${esc(l)}</option>`).join("")}</select>`;
+  const actions = s.night_actions || [];
+  return `<details class="slot-controls" data-controls="${i}" ${S.openControls?.has(i)?"open":""} style="margin:8px 0"><summary>Death reveal, night actions & killer win</summary>
+    <div class="settings" style="margin:12px 0">
+    <div class="field"><label>Death reveal for this character</label>${select("reveal_on_death", [["inherit","Use theme setting"],["role","Character, role & faction"],["alignment","Character & faction"],["none","Character only — hide role & faction"]], s.reveal_on_death||"inherit")}</div>
+    <div class="field"><label>Killing third-party win condition</label>${select("killer_win", [["legacy","Existing rule: alone or 1-on-1"],["sole_survivor","Sole survivor only"],["kill_goal","Reach a personal kill total while alive"]], s.killer_win||"legacy")}</div>
+    <div class="field"><label>Personal kills required (kill-total mode)</label><input aria-label="Kill goal" type="number" min="1" max="1000000" data-s="${i}:kill_goal" value="${s.kill_goal??3}"></div></div>
+    <h3>Available night actions</h3><p>Choose <b>one action per night</b>. Each has its own use pool. Blank uses = unlimited; 1 = one-off, 2 = twice, or enter another whole number. Uses are spent when the host applies the night, even if blocked.</p>
+    <p>${actions.length ? "This menu replaces the role’s single default action. Include every ability the player should retain." : "Currently uses the role’s default ability and shot modifiers. Adding an action keeps that ability in the menu."}</p>
+    ${actions.map((a,j) => `<div class="grid2" style="margin-bottom:10px;border-bottom:1px solid var(--line)">
+      <div class="field"><label>Action name</label><input maxlength="60" data-a="${i}:${j}:name" value="${esc(a.name)}"></div>
+      <div class="field"><label>Ability</label><select data-a="${i}:${j}:ability">${Object.entries(S.catalog.abilities).filter(([k])=>k!=="none").map(([k,v])=>`<option value="${k}" ${a.ability===k?"selected":""}>${esc(v)}</option>`).join("")}</select></div>
+      <div class="field"><label>Uses across the game</label><input type="number" min="1" max="1000000" placeholder="Unlimited" data-a="${i}:${j}:uses" value="${a.uses??""}"></div>
+      <div><button data-removeaction="${i}:${j}">Remove action</button></div></div>`).join("")}
+    <button data-addaction="${i}">+ Add night action</button>
+    <p>Killer rules apply to third-party slots with a kill ability. Only successful personal kills count; faction and host kills do not. The killer must be alive when the goal is checked. Death reveals cannot conceal information already public in an open setup.</p>
+    </details>`;
+}
+
+function announcementsHTML() {
+  const templates = S.theme.announcements || {};
+  return `<div class="card"><h2>Day & night announcement workshop</h2>
+    <p>Write reusable opening flavor text. Automatic death announcements, vote instructions and deadlines are always kept. Nothing is posted from this editor.</p>
+    <p>Placeholders: <code>{theme} {day} {alive} {majority} {deadline}</code>. Double braces <code>{{</code> and <code>}}</code> produce literal braces.</p>
+    <div class="grid2">${["day","night"].map(phase=>`<div class="field"><label>${phase === "day"?"Day":"Night"} announcement</label>
+      <textarea rows="5" maxlength="1500" data-announcement="${phase}" placeholder="${phase === "day"?"The sun rises over {theme}. {alive} players remain.":"Night {day} falls over {theme}."}">${esc(templates[phase]||"")}</textarea>
+      <button data-previewannouncement="${phase}">Preview ${phase} announcement</button>
+      <pre id="announcement-preview-${phase}" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite"></pre></div>`).join("")}</div>
+    <p>Previews use Day/Night 2, 7 living players and a sample deadline. For a specific phase in a running game, use <code>/host announcement</code> to save a private preview for the next transition; it posts only when that phase begins.</p></div>`;
+}
+
 function slotsHTML() {
   const t = S.theme;
   const facOpts = cur => t.factions.map(f => `<option ${f.name===cur?"selected":""}>${esc(f.name)}</option>`).join("");
@@ -223,6 +263,7 @@ function slotsHTML() {
       <td style="white-space:nowrap"><button class="ghost" data-up="${i}" title="Move up">↑</button><button class="ghost" data-down="${i}" title="Move down">↓</button><br><button class="ghost" data-dup="${i}" title="Duplicate">⧉</button><button class="ghost" data-del="${i}" title="Remove" style="color:var(--bad)">✕</button></td>
     </tr>
     <tr><td></td><td colspan="8" style="border-bottom:1px solid var(--line);padding-top:0">
+      ${slotControls(s, i)}
       ${pmEditor(s, i, r)}
     </td></tr>`;
   };
@@ -396,11 +437,21 @@ function coerce(el) {
   return el.value;
 }
 
+document.addEventListener("toggle", e => {
+  const el = e.target;
+  if (el.dataset?.controls !== undefined && el.isConnected) {
+    S.openControls = S.openControls || new Set();
+    el.open ? S.openControls.add(+el.dataset.controls) : S.openControls.delete(+el.dataset.controls);
+  }
+}, true);
+
 document.addEventListener("input", e => {
   const el = e.target, t = S.theme;
   if (el.id === "pq") { S.picker.q = el.value; const pos = el.selectionStart; renderPicker(); const n = $("#pq"); n.focus(); n.setSelectionRange(pos,pos); return; }
   if (!t) return;
-  if (el.dataset.k) { t[el.dataset.k] = el.value; changed(); }
+  if (el.dataset.a) { const [i,j,k] = el.dataset.a.split(":"); t.slots[+i].night_actions[+j][k] = coerce(el); changed(); }
+  else if (el.dataset.announcement) { t.announcements = t.announcements || {}; t.announcements[el.dataset.announcement] = el.value; changed(); }
+  else if (el.dataset.k) { t[el.dataset.k] = el.value; changed(); }
   else if (el.dataset.s) { const [i,k] = el.dataset.s.split(":"); let v = coerce(el); if (k==="min_players") v = v || 0; t.slots[+i][k] = v; changed();
     if (k === "pm_text" || k === "character") { const row = el.closest("tr"); const pmRow = k === "pm_text" ? row : row.nextElementSibling;
       const cell = pmRow && pmRow.querySelector(".pmedit, .pmrow")?.closest("td"); if (cell) { const ta = cell.querySelector("textarea"); const pos = ta ? ta.selectionStart : 0;
@@ -421,7 +472,8 @@ document.addEventListener("change", async e => {
   if (el.id === "ptag") { S.picker.tag = el.value; renderPicker(); return; }
   if (el.id === "pauto") { S.picker.autoOnly = el.checked; renderPicker(); return; }
   if (!t) return;
-  if (el.dataset.addmod && el.value) { const i = +el.dataset.addmod; t.slots[i].modifiers = [...(t.slots[i].modifiers||[]), el.value]; changed(true); }
+  if (el.dataset.visibility) { t.visibility = el.value; changed(); }
+  else if (el.dataset.addmod && el.value) { const i = +el.dataset.addmod; t.slots[i].modifiers = [...(t.slots[i].modifiers||[]), el.value]; changed(true); }
   else if (el.dataset.s && el.tagName === "SELECT") { const [i,k] = el.dataset.s.split(":"); t.slots[+i][k] = el.value; changed(true); }
   else if (el.dataset.f && (el.type === "checkbox" || el.tagName === "SELECT")) { const [i,k] = el.dataset.f.split(":"); t.factions[+i][k] = coerce(el); changed(true); }
   else if (el.dataset.f && el.type === "color") { changed(true); }
@@ -440,8 +492,32 @@ document.addEventListener("click", async e => {
   if (d.open) { if (dirty() && !confirm("Discard unsaved changes?")) return;
     S.theme = await api(`/api/guilds/${S.gid}/themes/${d.open}`); S.saved = JSON.stringify(S.theme); S.view = "themes"; S.msg = null; render(); changed(); return; }
   if (b.id === "showGames") { if (dirty() && !confirm("Discard unsaved changes?")) return; S.theme = null; S.view = "games"; await loadGames(); render(); return; }
+  if (b.id === "copyTheme") {
+    S.theme = JSON.parse(JSON.stringify(t)); S.theme.id = null; S.theme.owner_id = null;
+    S.theme.name += " (my copy)"; S.saved = "{}"; changed(true); return;
+  }
   if (b.id === "save") { await save(); return; }
   if (!t) return;
+  if (d.addaction !== undefined) {
+    const s = t.slots[+d.addaction];
+    if (!s.night_actions?.length) {
+      const r = role(s.role_key);
+      const traits = [...(r?.traits||[]), ...(s.modifiers||[])];
+      const uses = traits.includes("one_shot")?1:traits.includes("two_shot")?2:traits.includes("three_shot")?3:null;
+      s.night_actions = r && r.ability !== "none" ? [{id:"role_action", name:r.name, ability:r.ability, uses}] : [];
+    }
+    s.night_actions.push({id:"action_" + crypto.randomUUID().replaceAll("-", ""), name:"New action", ability:"manual", uses:1});
+    changed(true); return;
+  }
+  if (d.removeaction !== undefined) { const [i,j] = d.removeaction.split(":"); t.slots[+i].night_actions.splice(+j,1); changed(true); return; }
+  if (d.previewannouncement) {
+    const phase = d.previewannouncement;
+    try {
+      const result = await api("/api/announcement-preview", {method:"POST", body:JSON.stringify({text:t.announcements?.[phase]||"", theme:t.name})});
+      document.getElementById("announcement-preview-"+phase).textContent = result.preview || "(No flavor text)";
+    } catch(err) { document.getElementById("announcement-preview-"+phase).textContent = err.message; }
+    return;
+  }
   if (b.id === "addRole") { openPicker("add"); return; }
   if (d.pmtoggle) { S.openPM = S.openPM || new Set(); const i = +d.pmtoggle; S.openPM.has(i) ? S.openPM.delete(i) : S.openPM.add(i); render(); return; }
   if (d.starter || b.id === "fillPMs") {

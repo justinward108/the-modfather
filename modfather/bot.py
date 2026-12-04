@@ -36,7 +36,7 @@ class BotAccess:
         out = []
         for g in self.bot.guilds:
             m = g.get_member(user_id)
-            if m and await cog.is_admin(m):
+            if m and await cog.can_create(m):
                 out.append({"id": str(g.id), "name": g.name,
                             "icon": g.icon.url if g.icon else None})
         return out
@@ -47,7 +47,7 @@ class BotAccess:
             return False
         m = await self._member(g, user_id)
         cog: GameCog = self.bot.get_cog("GameCog")
-        return bool(m and await cog.is_admin(m))
+        return bool(m and await cog.can_create(m))
 
 
 class Modfather(commands.Bot):

@@ -32,7 +32,9 @@ def deadline_line(g: Game) -> str:
 def missing_actions(g: Game) -> list[str]:
     """Living players / factions that haven't sent a night action yet."""
     out = [g.label(p) for p in g.living()
-           if str(p.user_id) not in g.actions and g.role(p)["ability"] not in ("none",)
+           if not any(k == str(p.user_id) or k.startswith(f"{p.user_id}:") for k in g.actions)
+           and not any(a["actor"] == p.user_id for a in g.faction_kills.values())
+           and any(g.uses_remaining(p, a) != 0 for a in g.action_options(p))
            and not _out_of_shots(g, p)]
     for fac in g.theme["factions"]:
         if fac["factional_kill"] and fac["name"] not in g.faction_kills and \
@@ -43,7 +45,7 @@ def missing_actions(g: Game) -> list[str]:
 
 def _out_of_shots(g: Game, p) -> bool:
     traits = g.role(p)["traits"]
-    n = g.shots_allowed(traits)
+    n = None if g.slot(p).get("night_actions") else g.shots_allowed(traits)
     if n is not None and p.shots_used >= n:
         return True
     night = g.night_number()
@@ -185,7 +187,12 @@ def role_card(g: Game, p) -> dict:
         fields += [("Role", role["full_name"]), ("Faction", slot["faction"]),
                    ("Ability", role["description"] or "*Your host will give you the details of this role.*")]
     ab = role["ability"]
-    if ab == "manual":
+    if slot.get("night_actions"):
+        fields.append(("Night actions", "Choose ONE action per night with `/action action:`. Choosing another replaces it. "
+                       "Use `/abilities` for your complete menu and remaining uses. "
+                       "`/unaction` cancels your choice. Uses are spent when the host applies the night, even if blocked. "
+                       "Carrying a faction kill uses your choice for the night too."))
+    elif ab == "manual":
         fields.append(("At night", "Send your action with `/action` (pick a target and add a note). "
                                    "The host resolves it."))
     elif ab not in NO_TARGET:
@@ -199,7 +206,13 @@ def role_card(g: Game, p) -> dict:
     mates = teammates(g, p)
     if mates:
         fields.append(("Your faction", "\n".join(mates)))
-    if not custom:
+    policy = slot.get("killer_win", "legacy")
+    if fac["kind"] == "third_party" and policy != "legacy":
+        condition = "You win only as the sole living player." if policy == "sole_survivor" else (
+            f"You win while alive after {slot.get('kill_goal', 3)} successful personal kills. "
+            f"Current total: {p.kill_count}. Faction and host kills do not count.")
+        fields.append(("Win condition", condition))
+    elif not custom:
         fields.append(("Win condition", WIN_TEXT[fac["kind"]]))
     if role["vote_weight"] != 1:
         fields.append(("Vote", "You can't vote." if role["vote_weight"] == 0
