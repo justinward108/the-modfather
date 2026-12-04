@@ -185,6 +185,10 @@ def role_card(g: Game, p) -> dict:
         fields += [("Role", role["full_name"]), ("Faction", slot["faction"]),
                    ("Ability", role["description"] or "*Your host will give you the details of this role.*")]
     ab = role["ability"]
+    if slot.get("auto_resurrect"):
+        fields.append(("Automatic resurrection", "Once per game, after a normal death you return at the next dawn. "
+                       "You cannot vote, act or enter dead chat while awaiting your return. GM kills and modkills bypass this. "
+                       "Your remaining action uses do not reset."))
     if role.get("night_actions"):
         fields.append(("Night actions", "Choose ONE action per night with `/action action:`. Choosing another replaces it. "
                        "Use `/abilities` for your complete menu and remaining uses. "

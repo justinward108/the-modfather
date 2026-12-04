@@ -266,7 +266,10 @@ def validate(raw: dict) -> dict:
         kind = next(f["kind"] for f in factions if f["name"] == faction)
         if win != "legacy" and (kind != "third_party" or not any(a in ("kill", "strongkill") for a in abilities)):
             raise ThemeError(f"{label}: killer win conditions require a killing third-party slot")
+        if not isinstance(s.get("auto_resurrect", False), bool):
+            raise ThemeError(f"{label}: automatic resurrection must be on or off")
         slots.append({
+            "auto_resurrect": bool(s.get("auto_resurrect", False)),
             "reveal_on_death": reveal, "killer_win": win, "kill_goal": goal,
             "night_actions": cleaned_actions,
             "min_players": mp,

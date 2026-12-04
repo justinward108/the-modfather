@@ -108,6 +108,7 @@ def make_app(store, access) -> web.Application:
                 source["owner_id"] = str(uid)
         else:
             count, description, factions, required_roles = generator.inputs(body)
+            mix = generator.mix_inputs(body, count)
         key = (gid, uid)
         if key in generation_busy or time.monotonic() - generation_last.get(key, -1000) < 60:
             return web.json_response({"error": "Please wait a minute between theme generations."}, status=429)
@@ -118,6 +119,8 @@ def make_app(store, access) -> web.Application:
         try:
             if revision:
                 return web.json_response(await generator.revise(source, instructions))
+            if mix:
+                return web.json_response(await generator.generate(count, description, factions, required_roles, mix))
             return web.json_response(await generator.generate(count, description, factions, required_roles))
         except generator.GenerationError as error:
             return web.json_response({"error": str(error)}, status=503)

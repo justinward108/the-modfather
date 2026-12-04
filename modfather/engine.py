@@ -27,6 +27,8 @@ class Player:
     slot: int
     alive: bool = True
     death: str = ""              # e.g. "Lynched Day 2", "Killed Night 1", "Modkilled Day 3"
+    resurrection_used: bool = False
+    resurrection_due: int | None = None
     reveal_on_death: str | None = None
     death_reveal: str | None = None
     action_uses: dict = field(default_factory=dict)
@@ -143,6 +145,8 @@ class Game:
     # ------------------------------------------------------------ signups
     def assign_assistant(self, uid: int, scope: str, target=None):
         p = self.player(uid)
+        if p and p.resurrection_due is not None:
+            raise GameError("A player awaiting automatic resurrection cannot be an assistant.")
         if uid == self.host_id:
             raise GameError("The GM already has access.")
         if (uid in self.signups and self.phase == SIGNUPS) or (p and p.alive):
@@ -253,6 +257,8 @@ class Game:
         if any(a["user_id"] == new_uid for a in self.assistant_grants):
             raise GameError("An assistant cannot replace a player in this game.")
         returning = self.player(new_uid)
+        if returning and returning.resurrection_due is not None:
+            raise GameError("That player is awaiting automatic resurrection, not a replacement slot.")
         if returning and returning.alive:
             raise GameError("That person is already playing in this game.")
         history = [q for q in self.players.values() if q.user_id == new_uid or new_uid in q.replaced]
@@ -305,11 +311,14 @@ class Game:
         self.log(f"{new_name} replaced {self.character(p)}'s previous player.")
         return p
 
-    def kill(self, uid: int, cause: str) -> Player:
+    def kill(self, uid: int, cause: str, *, allow_resurrection: bool = True) -> Player:
         """Remove a player from the game (night death, lynch, modkill, host kill)."""
         p = self.require_player(uid)
         p.death_reveal = self.reveal_mode(p)
         p.alive = False
+        if allow_resurrection and self.slot(p).get("auto_resurrect") and not p.resurrection_used:
+            p.resurrection_used = True
+            p.resurrection_due = self.day + 1
         p.death = cause
         p.needs_replacement = False
         key = str(uid)
@@ -335,9 +344,21 @@ class Game:
         if p.alive:
             raise GameError(f"{p.name} is already alive.")
         p.alive, p.death = True, ""
+        p.resurrection_due = None
         p.death_reveal = None
         self.log(f"{self.label(p)} was revived by the host.")
         return p
+
+    def resurrect_at_dawn(self) -> list[Player]:
+        """Return eligible dead players once, before checking the dawn's win conditions."""
+        returned = []
+        for p in self.players.values():
+            if not p.alive and p.resurrection_due is not None and p.resurrection_due <= self.day + 1:
+                p.alive, p.death, p.death_reveal = True, "", None
+                p.resurrection_due = None
+                returned.append(p)
+                self.log(f"{p.name} automatically resurrected at dawn.")
+        return returned
 
     def reveal_mode(self, p: Player) -> str:
         if not p.alive and p.death_reveal:
@@ -1003,12 +1024,13 @@ class Game:
             else:
                 p.action_uses[aid] = p.action_uses.get(aid, 0) + 1
                 p.action_last_targets[aid] = target
+        host_kill_ids = {item[0] for item in self.host_kills}
         self.host_kills = []
         died = []
         for uid, cause in report["deaths"]:
             p = self.player(uid)
             if p and p.alive:
-                died.append(self.kill(uid, cause))
+                died.append(self.kill(uid, cause, allow_resurrection=uid not in host_kill_ids))
         died_ids = {p.user_id for p in died}
         for actor, target in report.get("kill_credits", []):
             if target in died_ids and self.player(actor):
@@ -1025,6 +1047,8 @@ class Game:
         legacy setups retain the 1-v-1/alone rule.
         """
         alive = self.living()
+        if any(p.resurrection_due is not None for p in self.players.values()):
+            return None  # A scheduled return can change parity or remove a provisional win.
         if not alive:
             return ["Nobody"]
 

@@ -446,7 +446,7 @@ class GameCog(commands.Cog):
                 allowed = speaking = True
             if key.startswith("past-player:") and key.rsplit(":", 1)[1] == str(uid):
                 allowed, speaking = True, False
-            if key == "dead" and player and not player.alive:
+            if key == "dead" and player and not player.alive and player.resurrection_due is None:
                 allowed = speaking = True
             if key.startswith("faction:") and player and key[8:] == g.slot(player)["faction"]:
                 allowed, speaking = True, player.alive
@@ -593,7 +593,7 @@ class GameCog(commands.Cog):
         try:
             if alive:
                 await m.remove_roles(alive)
-            if dead:
+            if dead and p.resurrection_due is None:
                 await m.add_roles(dead)
             if not alive:
                 ch = self.channel(g)
@@ -603,7 +603,9 @@ class GameCog(commands.Cog):
             if fc:
                 await fc.set_permissions(m, view_channel=True, send_messages=False)
             dc = self.channel(g, "dead")
-            if dc and not dead:
+            if dc and p.resurrection_due is not None:
+                await dc.set_permissions(m, view_channel=False, send_messages=False)
+            elif dc:
                 await dc.set_permissions(m, view_channel=True, send_messages=True)
         except discord.HTTPException:
             pass
@@ -751,6 +753,19 @@ class GameCog(commands.Cog):
             await self.tell_host(g, "⚠️ Couldn't DM these results (DMs closed) — please pass them on:\n"
                                  + "\n".join(undelivered))
         await self.announce_deaths(g, died, f"☀️ **Night {g.day} is over.**")
+        for p in g.resurrect_at_dawn():
+            member = self.guild(g).get_member(p.user_id)
+            if member:
+                try:
+                    alive_role, dead_role = self.drole(g, "alive"), self.drole(g, "dead")
+                    if dead_role:
+                        await member.remove_roles(dead_role)
+                    if alive_role:
+                        await member.add_roles(alive_role)
+                    await self.sync_assistant_access(g, p.user_id)
+                except discord.HTTPException:
+                    await self.tell_host(g, f"⚠️ {p.name} returned to life, but some channel/role permissions need GM attention.")
+            await self.post(g, f"✨ **{p.name}** has returned to life at dawn.")
         if await self.maybe_end(g):
             return
         g.start_day()
@@ -1487,7 +1502,7 @@ class GameCog(commands.Cog):
                 await self.save(g)
                 return await reply(inter, f"Queued: {g.label(p)} dies when the night resolves "
                                           "(this can't be blocked or protected).", ephemeral=True)
-            p = g.kill(tid, cause or (f"Killed Night {g.day}" if g.phase == NIGHT else f"Killed Day {g.day}"))
+            p = g.kill(tid, cause or (f"Killed Night {g.day}" if g.phase == NIGHT else f"Killed Day {g.day}"), allow_resurrection=False)
             await reply(inter, "Done.", ephemeral=True)
             await self.post(g, f"💀 **{p.name}** has died. They were **{g.flip_text(p)}**.")
             await self.mark_dead(g, p)
@@ -1501,7 +1516,7 @@ class GameCog(commands.Cog):
         await self.require_host(inter, g)
         async with self.lock(g):
             tid = self.target_id(g, player)
-            p = g.kill(tid, f"Modkilled {render.phase_name(g)}")
+            p = g.kill(tid, f"Modkilled {render.phase_name(g)}", allow_resurrection=False)
             await reply(inter, "Done.", ephemeral=True)
             await self.post(g, f"🚫 **{p.name}** has been modkilled" + (f" ({reason})" if reason else "")
                             + f". They were **{g.flip_text(p)}**.")
