@@ -250,7 +250,7 @@ def counterclaim_lines(g: Game, only_uid: int | None = None) -> list[str]:
 def claims_board(g: Game, history: bool = False) -> str:
     lines = [f"**Claims — {phase_name(g)}**"]
     for p in sorted(g.players.values(), key=lambda q: (not q.alive, q.name.lower())):
-        c = g.claims.get(str(p.user_id))
+        c = g.claims.get(str(p.user_id)) if g.player(p.user_id) is p else None
         status = "" if p.alive else f" ~~dead~~ (flipped {g.flip_text(p)})"
         if c:
             when = f"D{c['day']}" if c["phase"] in (DAY, DUSK) else f"N{c['day']}"

@@ -39,6 +39,7 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | Command | What it does |
 |---|---|
 | `/game new theme [players]` | Open signups in this channel (Join / Leave / Sub list buttons) |
+| `/game signups` | Restore the current signup message and buttons, retaining everyone already joined |
 | `/game players count` · `/game add` · `/game remove` | Change the player count during signups; add or remove people |
 | `/game start` | Assign roles, DM role PMs, create the host channel, dead chat and faction chats |
 | `/host deadline when` | Set when the day ends, or when night actions are due: `Nov 24 8pm`, `fri 9pm`, `2026-11-24 20:00`, `48h`, or `none` |
@@ -59,6 +60,14 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 **Dashboard access**: the configured host role, admin role, or Manage Server can build themes and host games. `/mafia dashboard` opens it. `/mafia config admin_role host_role timezone` remains admin-only.
 
 ### How a timed game runs
+
+`/game new` posts the signup embed and three buttons as a **public message in the channel where it is run**. Its private command reply links directly to that post. Choose the saved theme from the autocomplete dropdown or enter its exact name; the requested player count must be supported by that theme. A private warning about unfinished role PMs does not mean signups failed.
+
+The original signup post is kept in place throughout the game. When seats are full, Join adds the person to the sub list. Starting a game changes its heading to **Signups closed**; Join and Sub list still accept substitutes, and Leave removes a sub entry or requests a replacement for a living player. The GM handles the replacement before that player leaves their slot. Buttons are shared by everyone, so membership is checked privately when clicked. Finishing or cancelling disables all three buttons; the post is not deleted. Cleanup also leaves the original main-channel signup record alone.
+
+If a signup post is actually missing, or its buttons are missing, the GM can run `/game signups` in the same channel. This repairs the existing post first and creates a replacement only when the original message was deleted or never posted, without cancelling the game or losing joined players. Retrying `/game new` during the same signup also recovers it. Reconnecting the bot repairs missing signup posts automatically. The recovery command never reopens signups after the game has started. Permission failures give a private, actionable message and retain the game for recovery instead of silently blocking future attempts.
+
+Dead players may join the sub list, but returning to play requires the GM to use `/host replace player new` for a living replacement slot. A former Town player may return as Town or Mafia; anyone who has played Mafia in this game cannot return as Town, including after intervening replacements. Other faction combinations remain the GM's decision. Remove assistant assignments before returning an assistant to play. The old dead slot and voting history remain intact, and the new life inherits the replacement slot's abilities and remaining uses. The bot updates faction/dead-channel access and keeps the returning player's old private room read-only. Their private notebook stays with their account under the same 4,000-character limit.
 
 1. **Day N** starts with a deadline: the theme's day length (e.g. 48h), optionally moved to a set clock time like 8pm. The host can set an exact one with `/host day ends:` or `/host deadline`. Discord shows every deadline in each reader's own timezone.
 2. Reminders post before the deadline (default: 24h and 1h).
