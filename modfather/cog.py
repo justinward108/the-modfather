@@ -1044,14 +1044,6 @@ class GameCog(commands.Cog):
         g = self.game_for(inter)
         await reply(inter, render.chunks(render.status(g))[0])
 
-    @game.command(name="roster", description="Show the characters and roles in this setup")
-    async def game_roster(self, inter: discord.Interaction):
-        g = self.game_for(inter)
-        if g.phase != ENDED and inter.user.id != g.host_id:
-            raise GameError("The role roster is secret until the game ends. Only the GM can view it privately.")
-        for i, part in enumerate(render.chunks(render.roster(g))):
-            await reply(inter, part, ephemeral=True)
-
     @game.command(name="cancel", description="Host: cancel the game in this channel")
     async def game_cancel(self, inter: discord.Interaction):
         g = self.game_for(inter)
