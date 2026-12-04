@@ -475,7 +475,12 @@ function changed(full=false) {
   if (full) render(); else { const b = $(".bar"); if (b) b.outerHTML = barHTML(); }
   clearTimeout(previewTimer);
   previewTimer = setTimeout(async () => {
-    try { S.preview = await api("/api/preview", {method:"POST", body: JSON.stringify(S.theme)}); } catch (e) { S.preview = {ok:false, error:e.message, supported_counts:[]}; }
+    const theme = S.theme;
+    if (!theme) return;
+    let preview;
+    try { preview = await api("/api/preview", {method:"POST", body: JSON.stringify(theme)}); } catch (e) { preview = {ok:false, error:e.message, supported_counts:[]}; }
+    if (S.theme !== theme) return;
+    S.preview = preview;
     const b = $(".bar"); if (b) b.outerHTML = barHTML();
   }, 350);
 }
