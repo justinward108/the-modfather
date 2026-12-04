@@ -29,9 +29,17 @@ class FakeChannel:
 
     async def send(self, content=None, embed=None, view=None, **kw):
         self.sent.append(content if content is not None else f"<embed {embed.title if embed else ''}>")
-        message = NS(id=next(ids), content=self.sent[-1])
+        message = NS(id=next(ids), content=self.sent[-1], embed=embed, view=view, pinned=False,
+                     components=view.to_components() if view else [],
+                     jump_url=f"https://discord.com/channels/{self.guild.id}/{self.id}/{next(ids)}")
+        async def edit(*, embed=None, view=None):
+            message.embed, message.view = embed, view
+            message.components = view.to_components() if view else []
+        message.edit = edit
         async def pin(reason=None):
-            self.pinned.append(message.content)
+            if not message.pinned:
+                self.pinned.append(message.content)
+            message.pinned = True
         message.pin = pin
         self.messages.append(message)
         return message
@@ -51,9 +59,10 @@ class FakeChannel:
             self.perms[target.id] = {key:value for key,value in overwrite if value is not None}
 
     async def fetch_message(self, mid):
-        async def edit(**kw):
-            return None
-        return NS(id=mid, edit=edit)
+        message = next((m for m in self.messages if m.id == mid), None)
+        if not message:
+            raise discord.NotFound(NS(status=404, reason="Not found"), "Unknown message")
+        return message
 
     async def delete(self, reason=None):
         self.deleted = True
@@ -259,7 +268,7 @@ async def test_full_game_flow(world):
     await cog.on_interaction(full)
     assert "full" in full.said()
     await cog.on_interaction(I(w, w.sub, data={"custom_id": f"mafia:sub:{g.id}"}))
-    assert g.subs == [99]
+    assert g.subs == [w.players[7].id, 99]
 
     # non-host can't start
     nope = await run(cog.game_start, cog, I(w, w.players[0]))

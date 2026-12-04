@@ -424,9 +424,13 @@ class GameCog(commands.Cog):
         for g in self.games.values():
             async with self.lock(g):
                 try:
-                    await self.ensure_community_rooms(g)
-                except discord.HTTPException:
-                    log.warning("Could not repair all private rooms for game %s", g.id)
+                    if g.phase == SIGNUPS:
+                        await self.refresh_signups(g, restore_missing=True)
+                    else:
+                        await self.refresh_signups(g, restore_missing=True)
+                        await self.ensure_community_rooms(g)
+                except (discord.HTTPException, GameError) as error:
+                    log.warning("Could not restore all channels/messages for game %s: %s", g.id, error)
 
     async def sync_assistant_access(self, g: Game, uid: int):
         gd = self.guild(g)
@@ -435,11 +439,13 @@ class GameCog(commands.Cog):
             return
         grants = [a for a in g.assistant_grants if a["user_id"] == uid]
         player = g.player(uid)
-        for key in (k for k in g.channels if k in ("host", "dead") or k.startswith(("player:", "faction:"))):
+        for key in (k for k in g.channels if k in ("host", "dead") or k.startswith(("player:", "faction:", "past-player:"))):
             allowed = uid == g.host_id
             speaking = allowed
             if key == f"player:{uid}":
                 allowed = speaking = True
+            if key.startswith("past-player:") and key.rsplit(":", 1)[1] == str(uid):
+                allowed, speaking = True, False
             if key == "dead" and player and not player.alive:
                 allowed = speaking = True
             if key.startswith("faction:") and player and key[8:] == g.slot(player)["faction"]:
@@ -509,13 +515,14 @@ class GameCog(commands.Cog):
         change(gd.default_role, send_messages=False)
         change(self.drole(g, "alive"), send_messages=open_)
         change(self.drole(g, "dead"), send_messages=False)
-        for player in g.players.values():
-            for uid in [player.user_id, *player.replaced]:
-                can_speak = open_ and player.alive and uid == player.user_id
-                change(gd.get_member(uid), send_messages=can_speak,
-                       send_messages_in_threads=None if can_speak else False,
-                       create_public_threads=None if can_speak else False,
-                       create_private_threads=None if can_speak else False)
+        known_users = {uid for player in g.players.values() for uid in [player.user_id, *player.replaced]}
+        for uid in known_users:
+            current = g.player(uid)
+            can_speak = bool(open_ and current and current.alive)
+            change(gd.get_member(uid), send_messages=can_speak,
+                   send_messages_in_threads=None if can_speak else False,
+                   create_public_threads=None if can_speak else False,
+                   create_private_threads=None if can_speak else False)
         # Explicit member denies defeat other non-administrator roles granting send access.
         change(gd.me, view_channel=True, send_messages=True)
         change(gd.get_member(g.host_id), view_channel=True, send_messages=True)
@@ -627,6 +634,7 @@ class GameCog(commands.Cog):
     async def finish(self, g: Game, winners: list[str]):
         previous_record = g.day_record(g.day)
         g.end(winners)
+        await self.refresh_signups(g)
         if previous_record is None and g.day_record(g.day):
             await self.post(g, render.votecount(g, g.day))
         full = "\n".join(
@@ -777,7 +785,7 @@ class GameCog(commands.Cog):
         if no_lynch and g.theme["settings"]["allow_no_lynch"] and \
                 ("no lynch".startswith(cur) or cur in NO_LYNCH_WORDS):
             out.append(app_commands.Choice(name="No Lynch", value="0"))
-        pool = g.living() if alive_only else list(g.players.values())
+        pool = g.living() if alive_only else [p for p in g.players.values() if g.player(p.user_id) is p]
         for p in pool:
             lab = p.name + ("" if p.alive else " (dead)")
             if cur in lab.lower():
@@ -900,40 +908,89 @@ class GameCog(commands.Cog):
 
     # ================================================================ /game
     @game.command(name="new", description="Open signups for a themed game in this channel")
-    @app_commands.describe(theme="A theme built in the dashboard",
+    @app_commands.describe(theme="Select a saved theme from the dropdown, or enter its exact name",
                            players="How many players (must be a count the theme supports)")
     @app_commands.autocomplete(theme=ac_theme)
     async def game_new(self, inter: discord.Interaction, theme: str, players: int | None = None):
+        await inter.response.defer(ephemeral=True, thinking=True)
         if not await self.can_create(inter.user):
             raise GameError("You need the host role (or Manage Server) to start a game.")
-        if self.game_in_channel(inter.channel_id):
-            raise GameError("There's already a game running in this channel.")
-        t = await self.bot.store.get_theme(inter.guild_id, theme)
-        if not t or not themes.can_access(t, inter.user.id):
-            raise GameError("I can't find that theme. Pick one from the list.")
-        t = themes.validate(t)
-        counts = themes.supported_counts(t)
-        if not counts:
-            raise GameError("That theme can't seat any player count yet — check its slots in the dashboard.")
-        g = Game(uuid.uuid4().hex[:10], inter.guild_id, inter.channel_id, inter.user.id, t)
-        g.max_players = players or max(counts)
-        if g.max_players not in counts:
-            raise GameError(f"That theme supports these player counts: {', '.join(map(str, counts))}.")
-        self.games[g.id] = g
-        await reply(inter, embed=self.signup_embed(g), view=self.signup_view(g))
-        msg = await inter.original_response()
-        g.channels["signup_msg"] = msg.id
-        await self.pin_message(g, msg)
+        creation_lock = self.locks.setdefault(f"signup-channel:{inter.channel_id}", asyncio.Lock())
+        async with creation_lock:
+            existing = self.game_in_channel(inter.channel_id)
+            if existing:
+                if existing.phase == SIGNUPS and existing.channel_id == inter.channel_id:
+                    await self.require_host(inter, existing)
+                    async with self.lock(existing):
+                        message = await self.refresh_signups(existing, restore_missing=True)
+                    await reply(inter, "There's already a game signing up here. Its signup post and buttons have been restored; existing players were kept. " +
+                                self.signup_link(existing, message), ephemeral=True)
+                    return
+                raise GameError("There's already a game running in this channel.")
+            t = await self.bot.store.get_theme(inter.guild_id, theme)
+            if not t or not themes.can_access(t, inter.user.id):
+                matches = [candidate for candidate in await self.bot.store.list_themes(inter.guild_id)
+                           if themes.can_access(candidate, inter.user.id) and candidate['name'].casefold() == theme.strip().casefold()]
+                if len(matches) > 1:
+                    raise GameError("Several saved themes have that name. Choose the correct one from the theme dropdown.")
+                t = matches[0] if matches else None
+            if not t:
+                raise GameError("I can't find that theme. Choose a saved theme from the dropdown, or save one for this server in `/mafia dashboard` first.")
+            t = themes.validate(t)
+            counts = themes.supported_counts(t)
+            if not counts:
+                raise GameError("That theme can't seat any player count yet — check its slots in the dashboard.")
+            g = Game(uuid.uuid4().hex[:10], inter.guild_id, inter.channel_id, inter.user.id, t)
+            g.max_players = players or max(counts)
+            if g.max_players not in counts:
+                raise GameError(f"That theme supports these player counts: {', '.join(map(str, counts))}.")
+            self.games[g.id] = g
+            await self.save(g)
+            message = await self.publish_signups(g)
+            await reply(inter, "Signups posted with Join, Leave and Sub list buttons. " + self.signup_link(g, message), ephemeral=True)
+            left = themes.unfinished_pms(t)
+            if left:
+                await inter.followup.send("⚠️ These characters' role PMs still have `[GM: …]` notes in them: "
+                                          + ", ".join(left) + ". Edit them in the dashboard before `/game start`. "
+                                          "This warning is private; the signup post is already in the game channel.", ephemeral=True)
+
+    @staticmethod
+    def signup_link(g: Game, message) -> str:
+        url = getattr(message, "jump_url", None)
+        return f"[Open signup post]({url})" if url else f"Look in <#{g.channel_id}>."
+
+    async def publish_signups(self, g: Game):
+        ch = self.channel(g)
+        if not ch:
+            raise GameError("The signup is saved but I can't see its game channel. Check View Channel, then run `/game signups` there.")
+        try:
+            message = await ch.send(embed=self.signup_embed(g), view=self.signup_view(g))
+        except discord.HTTPException as error:
+            log.warning("Signup post failed in game %s: %s", g.id, error)
+            raise GameError("The signup is saved but I couldn't post its buttons. Check Send Messages and Embed Links, then run `/game signups` to recover it.") from error
+        g.channels["signup_msg"] = message.id
         await self.save(g)
-        left = themes.unfinished_pms(t)
-        if left:
-            await inter.followup.send("⚠️ These characters' role PMs still have `[GM: …]` notes in them: "
-                                      + ", ".join(left) + ". Edit them in the dashboard before `/game start`, "
-                                      "— the notes will be left out of the DMs.", ephemeral=True)
+        await self.pin_message(g, message)
+        return message
+
+    @game.command(name="signups", description="Host: restore the signup post and buttons without losing joined players")
+    async def game_signups(self, inter: discord.Interaction):
+        await inter.response.defer(ephemeral=True, thinking=True)
+        g = self.game_for(inter)
+        await self.require_host(inter, g)
+        async with self.lock(g):
+            if g.phase == ENDED:
+                raise GameError("This game is over; its signup record is read-only.")
+            message = await self.refresh_signups(g, restore_missing=True)
+        await reply(inter, "Signup post and buttons restored. Existing players were kept. " + self.signup_link(g, message), ephemeral=True)
 
     def signup_embed(self, g: Game) -> discord.Embed:
-        e = discord.Embed(title=f"🎭 Signups: {g.theme['name']}",
-                          description=g.theme.get("description") or "A new game of Mafia!",
+        state = "Signups" if g.phase == SIGNUPS else "Signups closed"
+        hint = ("Join takes an open seat or adds you to the sub list when full. Leave removes your signup or sub entry."
+                if g.phase == SIGNUPS else "Join adds you to the sub list. Leave requests a replacement or removes your sub entry."
+                if g.phase != ENDED else "This game is finished. This original signup record is retained for reference.")
+        e = discord.Embed(title=f"🎭 {state}: {g.theme['name']}",
+                          description=(g.theme.get("description") or "A new game of Mafia!") + "\n\n" + hint,
                           color=discord.Color.dark_red())
         names = [f"<@{u}>" for u in g.signups]
         e.add_field(name=f"Players ({len(g.signups)}/{g.max_players})",
@@ -947,24 +1004,36 @@ class GameCog(commands.Cog):
     def signup_view(self, g: Game) -> discord.ui.View:
         v = discord.ui.View(timeout=None)
         v.add_item(discord.ui.Button(label="Join", style=discord.ButtonStyle.success,
-                                     custom_id=f"mafia:join:{g.id}"))
+                                     custom_id=f"mafia:join:{g.id}", disabled=g.phase == ENDED))
         v.add_item(discord.ui.Button(label="Leave", style=discord.ButtonStyle.secondary,
-                                     custom_id=f"mafia:leave:{g.id}"))
+                                     custom_id=f"mafia:leave:{g.id}", disabled=g.phase == ENDED))
         v.add_item(discord.ui.Button(label="Sub list", style=discord.ButtonStyle.primary,
-                                     custom_id=f"mafia:sub:{g.id}"))
+                                     custom_id=f"mafia:sub:{g.id}", disabled=g.phase == ENDED))
         return v
 
-    async def refresh_signups(self, g: Game):
-        ch = self.channel(g)
-        mid = g.channels.get("signup_msg")
-        if not ch or not mid:
-            return
-        try:
-            msg = await ch.fetch_message(mid)
-            await msg.edit(embed=self.signup_embed(g),
-                           view=self.signup_view(g) if g.phase == SIGNUPS else None)
-        except discord.HTTPException:
-            pass
+    async def refresh_signups(self, g: Game, *, restore_missing: bool = False):
+        ch, mid = self.channel(g), g.channels.get("signup_msg")
+        if not ch:
+            if restore_missing:
+                raise GameError("I can't access this game's channel. Check View Channel and try again.")
+            return None
+        if mid:
+            try:
+                message = await ch.fetch_message(mid)
+                await message.edit(embed=self.signup_embed(g), view=self.signup_view(g))
+                if restore_missing and not getattr(message, "pinned", False):
+                    await self.pin_message(g, message)
+                return message
+            except discord.NotFound:
+                pass
+            except discord.HTTPException as error:
+                log.warning("Signup refresh failed for %s: %s", g.id, error)
+                if restore_missing:
+                    raise GameError("I couldn't read or update the signup post. Check View Channel, Read Message History, Send Messages and Embed Links.") from error
+                return None
+        if restore_missing and g.phase != ENDED:
+            return await self.publish_signups(g)
+        return None
 
     @game.command(name="players", description="Change the player count during signups")
     async def game_players(self, inter: discord.Interaction, count: int):
@@ -1507,6 +1576,22 @@ class GameCog(commands.Cog):
             await room.set_permissions(new, view_channel=True, send_messages=True)
         else:
             await self.ensure_player_room(g, p)
+        dead_role = self.drole(g, "dead")
+        if dead_role:
+            await new.remove_roles(dead_role)
+        await self.sync_assistant_access(g, new.id)
+        for helper in {a["user_id"] for a in g.assistant_grants}:
+            await self.sync_assistant_access(g, helper)
+        for key in (key for key in g.channels if key.startswith("past-player:")):
+            archived = self.channel(g, key)
+            if archived:
+                overwrites = dict(archived.overwrites)
+                for target, overwrite in overwrites.items():
+                    if target.id not in (g.host_id, gd.me.id):
+                        overwrite.send_messages = False
+                        overwrite.send_messages_in_threads = False
+                await archived.edit(overwrites=overwrites, reason="Archive prior-life player room after GM-approved re-entry")
+        await self.set_speaking(g, g.phase == DAY and not g.locked)
         ok = await self.private_message(g, new.id, embed=card_embed(render.role_card(g, p)))
         history = ""
         if any(k == str(new.id) or k.startswith(f"{new.id}:") for k in g.actions):
@@ -1718,18 +1803,36 @@ class GameCog(commands.Cog):
             if g is None:
                 raise GameError("That game is no longer running.")
             if action in ("join", "leave", "sub"):
+                replacement = None
                 async with self.lock(g):
                     if action == "join":
-                        g.join(inter.user.id, inter.user.display_name)
+                        full = bool(g.max_players and len(g.signups) >= g.max_players)
+                        if g.phase == SIGNUPS and not full:
+                            g.join(inter.user.id, inter.user.display_name)
+                            status = "You joined the game."
+                        else:
+                            g.sub_join(inter.user.id, inter.user.display_name)
+                            status = ("The game is full" if g.phase == SIGNUPS else "The game has started") + "; you were added to the sub list. Any return to play requires GM approval under the re-entry rules."
                     elif action == "leave":
                         if inter.user.id in g.subs:
                             g.sub_leave(inter.user.id)
-                        else:
+                            status = "You left the sub list."
+                        elif g.phase == SIGNUPS:
                             g.leave(inter.user.id)
+                            status = "You left signups."
+                        else:
+                            player = g.require_player(inter.user.id)
+                            if not player.needs_replacement:
+                                replacement = g.request_replacement(inter.user.id)
+                            status = "You requested a replacement. The GM will arrange it; your slot stays in the game until then."
                     else:
                         g.sub_join(inter.user.id, inter.user.display_name)
+                        status = "You joined the sub list."
                     await self.save(g)
                 await inter.response.edit_message(embed=self.signup_embed(g), view=self.signup_view(g))
+                await inter.followup.send(status, ephemeral=True)
+                if replacement:
+                    await self.announce_replacement_needed(g, replacement, "wants to leave the game")
             elif action == "apply":
                 await self.require_host(inter, g)
                 await inter.response.defer(ephemeral=True)

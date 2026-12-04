@@ -124,7 +124,7 @@ class Game:
         t = text.strip().lower().lstrip("@")
         if t.startswith("<@") and t.endswith(">"):
             t = t.strip("<@!>")
-        pool = self.living() if alive_only else list(self.players.values())
+        pool = self.living() if alive_only else [p for p in self.players.values() if self.player(p.user_id) is p]
         for p in pool:
             if t == str(p.user_id):
                 return p
@@ -252,10 +252,24 @@ class Game:
             raise GameError(f"{p.name} is dead; dead players aren't replaced.")
         if any(a["user_id"] == new_uid for a in self.assistant_grants):
             raise GameError("An assistant cannot replace a player in this game.")
-        if self.player(new_uid):
-            raise GameError("That person is already in this game.")
+        returning = self.player(new_uid)
+        if returning and returning.alive:
+            raise GameError("That person is already playing in this game.")
+        history = [q for q in self.players.values() if q.user_id == new_uid or new_uid in q.replaced]
+        if any(self.faction_of(q)["kind"] == "mafia" for q in history) and self.faction_of(p)["kind"] == "town":
+            raise GameError("A former Mafia player cannot return as Town. Choose a non-Town replacement slot permitted by the GM.")
         old_key, new_key = str(old_uid), str(new_uid)
+        if returning:
+            # Keep the original dead slot in all records, but make user lookup point to the new life.
+            self.players[f"past:{returning.slot}:{new_uid}"] = self.players.pop(new_key)
+            self.claims.pop(new_key, None)
+            room_key = "player:" + new_key
+            if room_key in self.channels:
+                self.channels[f"past-player:{returning.slot}:{new_uid}"] = self.channels.pop(room_key)
+            self.assistant_grants = [a for a in self.assistant_grants
+                                    if not (a["scope"] == "player" and a["target"] == new_uid)]
         del self.players[old_key]
+        p.replaced = [uid for uid in p.replaced if uid != new_uid]
         p.replaced.append(old_uid)
         p.user_id, p.name, p.needs_replacement = new_uid, new_name, False
         self.players[new_key] = p
