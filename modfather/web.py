@@ -280,7 +280,7 @@ def make_app(store, access) -> web.Application:
         gid = await require_guild(request)
         out = []
         for g in await store.guild_games(gid):
-            if not themes.can_access(g["theme"], current_user(request)["id"]) and str(g["host_id"]) != str(current_user(request)["id"]):
+            if not themes.can_access(g["theme"], current_user(request)["id"]) and str(current_user(request)["id"]) not in {str(g["host_id"]), *(str(uid) for uid in g.get("cohost_ids", []))}:
                 continue
             out.append({"id": g["id"], "theme": g["theme"]["name"], "phase": g["phase"],
                         "day": g["day"], "players": len(g["players"]) or len(g["signups"]),

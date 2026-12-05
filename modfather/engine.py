@@ -50,6 +50,8 @@ class Game:
     channel_id: int
     host_id: int
     theme: dict
+    cohost_ids: list[int] = field(default_factory=list)
+    former_host_ids: list[int] = field(default_factory=list)
     phase: str = SIGNUPS
     day: int = 0                         # Day N; the night after Day N is Night N
     max_players: int = 0
@@ -112,6 +114,35 @@ class Game:
     def slot(self, p: Player) -> dict:
         return self.theme["slots"][p.slot]
 
+    def host_ids(self) -> set[int]:
+        return {self.host_id, *self.cohost_ids}
+
+    def is_host(self, uid: int) -> bool:
+        return uid in self.host_ids()
+
+    def set_cohost(self, uid: int, remove: bool = False):
+        if self.phase == ENDED:
+            raise GameError("This game is finished.")
+        if uid == self.host_id:
+            raise GameError("Use /host transfer to change the primary host.")
+        if remove:
+            if uid not in self.cohost_ids:
+                raise GameError("That member is not a co-host.")
+            self.cohost_ids.remove(uid)
+            if uid not in self.former_host_ids:
+                self.former_host_ids.append(uid)
+        else:
+            if uid in self.signups or self.player(uid) or any(uid in p.replaced for p in self.players.values()):
+                raise GameError("A game participant cannot become a co-host. Choose someone outside the player roster.")
+            if any(a["user_id"] == uid for a in self.assistant_grants):
+                raise GameError("Remove this member's assistant assignments before making them a co-host.")
+            if uid not in self.cohost_ids:
+                self.cohost_ids.append(uid)
+            if uid in self.subs:
+                self.subs.remove(uid)
+                self.sub_names.pop(str(uid), None)
+        self.log(f"Co-host {uid} {'removed' if remove else 'added'}.")
+
     def role(self, p: Player) -> dict:
         return themes.slot_role(self.theme, self.slot(p))
 
@@ -150,7 +181,7 @@ class Game:
         p = self.player(uid)
         if p and p.resurrection_due is not None:
             raise GameError("A player awaiting automatic resurrection cannot be an assistant.")
-        if uid == self.host_id:
+        if self.is_host(uid):
             raise GameError("The GM already has access.")
         if (uid in self.signups and self.phase == SIGNUPS) or (p and p.alive):
             raise GameError("A living player or signup cannot be an assistant in this game.")
@@ -175,6 +206,8 @@ class Game:
         self.assistant_grants = [a for a in self.assistant_grants if a["user_id"] != uid]
 
     def join(self, uid: int, name: str) -> None:
+        if self.is_host(uid) or uid in self.former_host_ids:
+            raise GameError("Current and former hosts cannot join their own game as players.")
         if any(a["user_id"] == uid for a in self.assistant_grants):
             raise GameError("Assistants cannot join as players in the same game.")
         if self.phase != SIGNUPS:
@@ -226,6 +259,8 @@ class Game:
 
     # ------------------------------------------------------------ subs / replacements / quitting
     def sub_join(self, uid: int, name: str) -> None:
+        if self.is_host(uid) or uid in self.former_host_ids:
+            raise GameError("Current and former hosts cannot volunteer as players in their own game.")
         if self.phase == ENDED:
             raise GameError("This game is over.")
         if self.player(uid) and self.player(uid).alive:
@@ -252,6 +287,8 @@ class Game:
 
     def replace(self, old_uid: int, new_uid: int, new_name: str) -> Player:
         """New user takes over a slot, keeping its role, state, votes and claim."""
+        if self.is_host(new_uid) or new_uid in self.former_host_ids:
+            raise GameError("A current or former host cannot take a player slot in this game.")
         if self.phase in (SIGNUPS, ENDED):
             raise GameError("Replacements only happen while a game is running.")
         p = self.require_player(old_uid, alive=False)

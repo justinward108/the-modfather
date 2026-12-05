@@ -336,7 +336,15 @@ Dead players may join the sub list. Returning to a living replacement slot needs
 
 Re-entry is not the same as `/host revive`: replacement takes over another living slot; revival restores the dead slot. Returning players lose dead-channel access appropriate to their new living status, and their old private player room becomes read-only. Remove assistant grants before returning an assigned assistant to play.
 
-### Scoped assistants
+### Running a game with co-hosts
+
+Use `/game cohost member:@CoGM` to give another non-player full hosting access. You can add co-hosts during signups or during play. Every current host can use all game-host controls: start/cancel/cleanup, phase changes and night application, deadlines, role/action edits, replacements, assistant assignments, host transfer and ending the game. Co-hosts can add or remove other co-hosts. These are trusted GMs, not limited assistants.
+
+Co-hosts can read and speak in the private host room, every player–GM room, faction channels and dead chat, and can speak while the main game channel is locked. Host notices and night previews are available to them. Assignments survive restarts and apply to this game only. They do not grant server-administrator permissions or ownership of the creator's private saved theme.
+
+Use `/game cohost member:@CoGM remove:True` to remove a co-host's game access. The primary host remains until `/host transfer` is used; transferring to an existing co-host preserves the other co-hosts and removes the outgoing primary host's hosting access. Current/former hosts cannot then enter a player or substitute slot in the same game. Players cannot become co-hosts, and assistant assignments must be removed before promoting an outside helper. Removing a co-host cannot erase information already seen or override Discord Administrator permissions.
+
+### Scoped assistants (limited access)
 
 Only the game’s GM assigns assistants. Assign access deliberately under the rules you announced:
 
@@ -439,6 +447,7 @@ After the debrief and any archive copying, run `/game cleanup`. You have now com
 | `/game add member` | Host adds a participant to signups. |
 | `/game remove member` | Host removes a participant from signups. |
 | `/game start` | Assign roles, create game rooms and begin the configured starting phase. |
+| `/game cohost member [remove]` | Add or remove a non-player GM with full game controls and private-room access. |
 | `/game status` | Show public phase, players and deadline; omits secret roles. |
 | `/game cancel` | Host cancels the current game. |
 | `/game cleanup` | Delete the completed/cancelled game’s created channels and roles. Copy wanted channel content first. |

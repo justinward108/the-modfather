@@ -46,6 +46,7 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | `/game signups` | Restore the current signup message and buttons, retaining everyone already joined |
 | `/game players count` · `/game add` · `/game remove` | Change the player count during signups; add or remove people |
 | `/game start` | Assign roles, DM role PMs, create the host channel, dead chat and faction chats |
+| `/game cohost member [remove]` | Add/remove a full co-host; all game controls and private GM/player/faction rooms, separate from assistants |
 | `/host deadline when` | Set when the day ends, or when night actions are due: `Nov 24 8pm`, `fri 9pm`, `2026-11-24 20:00`, `48h`, or `none` |
 | `/host extend by` | Push the deadline back: `2h`, `1d`, `30m` |
 | `/host closeactions` · `/host reopen [until]` | Close night actions early (e.g. everyone's in) · reopen them for a late action |

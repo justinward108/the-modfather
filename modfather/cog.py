@@ -107,7 +107,7 @@ class GameCog(commands.Cog):
                 pass
         else:
             data = await store.get_game(guild_id, game_id)
-        eligible = bool(data and (user_id == data['host_id'] or user_id in data.get('signups', [])
+        eligible = bool(data and (user_id == data['host_id'] or user_id in data.get('cohost_ids', []) or user_id in data.get('signups', [])
             or str(user_id) in data.get('players', {})
             or any(user_id in p.get('replaced', []) for p in data.get('players', {}).values())
             or any(a['user_id'] == user_id for a in data.get('assistant_grants', []))))
@@ -212,7 +212,7 @@ class GameCog(commands.Cog):
         return bool(rid and any(r.id == rid for r in member.roles))
 
     async def require_host(self, inter: discord.Interaction, g: Game):
-        if inter.user.id == g.host_id:
+        if g.is_host(inter.user.id):
             return
         if any(a["user_id"] == inter.user.id for a in g.assistant_grants) or (g.player(inter.user.id) and g.player(inter.user.id).alive):
             raise GameError("Only the host can do that; players and assistants do not have GM controls.")
@@ -255,13 +255,14 @@ class GameCog(commands.Cog):
         if self.channel(g, "host"):
             await self.post(g, text, "host", **kw)
         else:
-            user = self.bot.get_user(g.host_id)
-            if user:
-                try:
-                    for part in render.chunks(text):
-                        await user.send(part)
-                except discord.HTTPException:
-                    log.warning("Could not deliver private host information for game %s", g.id)
+            for uid in g.host_ids():
+                user = self.bot.get_user(uid)
+                if user:
+                    try:
+                        for part in render.chunks(text):
+                            await user.send(part)
+                    except discord.HTTPException:
+                        log.warning("Could not deliver private host information for game %s", g.id)
 
     async def dm(self, user_id: int, content=None, embed=None) -> bool:
         try:
@@ -301,6 +302,10 @@ class GameCog(commands.Cog):
                                                      manage_channels=True, manage_messages=True)}
         if host_member:
             hidden[host_member] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+        for uid in g.cohost_ids:
+            member = gd.get_member(uid)
+            if member:
+                hidden[member] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
         try:
             cat = await gd.create_category(f"{short} — game", overwrites=hidden)
             g.channels["category"] = cat.id
@@ -337,7 +342,7 @@ class GameCog(commands.Cog):
                     problems.append(f"Couldn't give {p.name} the Alive role.")
         for p in g.players.values():
             await self.ensure_player_room(g, p)
-        for uid in {a["user_id"] for a in g.assistant_grants}:
+        for uid in {a["user_id"] for a in g.assistant_grants} | g.host_ids():
             await self.sync_assistant_access(g, uid)
         return problems
 
@@ -351,7 +356,7 @@ class GameCog(commands.Cog):
         member, host = gd.get_member(p.user_id), gd.get_member(g.host_id)
         overwrites = {gd.default_role: discord.PermissionOverwrite(view_channel=False),
                       gd.me: discord.PermissionOverwrite(view_channel=True, send_messages=True)}
-        for user in (member, host):
+        for user in (member, host, *(gd.get_member(uid) for uid in g.cohost_ids)):
             if user:
                 overwrites[user] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
         try:
@@ -383,6 +388,10 @@ class GameCog(commands.Cog):
                   gd.me: discord.PermissionOverwrite(view_channel=True, send_messages=True)}
         if host:
             hidden[host] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+        for uid in g.cohost_ids:
+            member = gd.get_member(uid)
+            if member:
+                hidden[member] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
         category = gd.get_channel(g.channels.get("category") or 0)
         if not self.channel(g, "host"):
             channel = await gd.create_text_channel("host", category=category, overwrites=dict(hidden))
@@ -415,7 +424,7 @@ class GameCog(commands.Cog):
             g.channels[key] = channel.id
         for p in g.players.values():
             await self.ensure_player_room(g, p)
-        for uid in {a["user_id"] for a in g.assistant_grants}:
+        for uid in {a["user_id"] for a in g.assistant_grants} | g.host_ids() | set(g.former_host_ids):
             await self.sync_assistant_access(g, uid)
         await self.save(g)
 
@@ -439,8 +448,8 @@ class GameCog(commands.Cog):
             return
         grants = [a for a in g.assistant_grants if a["user_id"] == uid]
         player = g.player(uid)
-        for key in (k for k in g.channels if k in ("host", "dead") or k.startswith(("player:", "faction:", "past-player:"))):
-            allowed = uid == g.host_id
+        for key in (k for k in g.channels if k in ("category", "host", "dead") or k.startswith(("player:", "faction:", "past-player:"))):
+            allowed = g.is_host(uid)
             speaking = allowed
             if key == f"player:{uid}":
                 allowed = speaking = True
@@ -466,7 +475,7 @@ class GameCog(commands.Cog):
                              scope: str = "player", player: str | None = None,
                              faction: str | None = None, remove: bool = False):
         g = self.game_for(inter)
-        if inter.user.id != g.host_id:
+        if not g.is_host(inter.user.id):
             raise GameError("Only the game's GM can assign assistants.")
         await inter.response.defer(ephemeral=True)
         async with self.lock(g):
@@ -515,7 +524,7 @@ class GameCog(commands.Cog):
         change(gd.default_role, send_messages=False)
         change(self.drole(g, "alive"), send_messages=open_)
         change(self.drole(g, "dead"), send_messages=False)
-        known_users = {uid for player in g.players.values() for uid in [player.user_id, *player.replaced]}
+        known_users = {uid for player in g.players.values() for uid in [player.user_id, *player.replaced]} | set(g.former_host_ids)
         for uid in known_users:
             current = g.player(uid)
             can_speak = bool(open_ and current and current.alive)
@@ -525,7 +534,8 @@ class GameCog(commands.Cog):
                    create_private_threads=None if can_speak else False)
         # Explicit member denies defeat other non-administrator roles granting send access.
         change(gd.me, view_channel=True, send_messages=True)
-        change(gd.get_member(g.host_id), view_channel=True, send_messages=True)
+        for uid in g.host_ids():
+            change(gd.get_member(uid), view_channel=True, send_messages=True)
         try:
             await ch.edit(overwrites=overwrites, reason="Mafia day open" if open_ else "Mafia day locked immediately")
         except discord.HTTPException as error:
@@ -545,7 +555,7 @@ class GameCog(commands.Cog):
                 await self.tell_host(g, "⚠️ The game channel could not be fully locked/unlocked. Voting is closed in the bot when a lynch is reached, but Discord message permissions need GM attention. Check Manage Channels / Manage Permissions.")
                 return False
         administrators = [p.name for p in g.living() if (member := gd.get_member(p.user_id))
-                          and member.guild_permissions.administrator and p.user_id != g.host_id]
+                          and member.guild_permissions.administrator and not g.is_host(p.user_id)]
         if administrators and not open_:
             await self.tell_host(g, "⚠️ These living players have Discord Administrator permission and can bypass channel locks: " +
                                  ", ".join(administrators) + ". Remove Administrator from playing accounts if they must be silenced at night.")
@@ -816,12 +826,12 @@ class GameCog(commands.Cog):
     @host_assistant.autocomplete("player")
     async def ac_assistant_player(self, inter, current):
         g = self.game_for(inter)
-        return await self.ac_alive(inter, current) if inter.user.id == g.host_id else []
+        return await self.ac_alive(inter, current) if g.is_host(inter.user.id) else []
 
     @host_assistant.autocomplete("faction")
     async def ac_assistant_faction(self, inter, current):
         g = self.game_for(inter)
-        if inter.user.id != g.host_id:
+        if not g.is_host(inter.user.id):
             return []
         return [app_commands.Choice(name=f["name"], value=f["name"]) for f in g.theme["factions"]
                 if f["kind"] != "town" and current.lower() in f["name"].lower()][:25]
@@ -951,7 +961,7 @@ class GameCog(commands.Cog):
             g = self.game_for(inter)
         except GameError:
             return []
-        if not themes.can_access(g.theme, inter.user.id) and not g.player(inter.user.id) and inter.user.id != g.host_id:
+        if not themes.can_access(g.theme, inter.user.id) and not g.player(inter.user.id) and not g.is_host(inter.user.id):
             return []
         names = sorted({c.get("character", "") for c in g.claims.values() if c.get("character")} |
                        {g.character(p) for p in g.players.values() if not p.alive})
@@ -963,7 +973,7 @@ class GameCog(commands.Cog):
             g = self.game_for(inter)
         except GameError:
             return []
-        if not themes.can_access(g.theme, inter.user.id) and not g.player(inter.user.id) and inter.user.id != g.host_id:
+        if not themes.can_access(g.theme, inter.user.id) and not g.player(inter.user.id) and not g.is_host(inter.user.id):
             return []
         names = sorted({c.get("role", "") for c in g.claims.values() if c.get("role")} |
                        {g.role(p)["name"] for p in g.players.values() if not p.alive and g.reveal_mode(p) == "role"})
@@ -1103,7 +1113,7 @@ class GameCog(commands.Cog):
                     value="\n".join(names) or "Nobody yet", inline=True)
         if g.subs:
             e.add_field(name="Substitutes", value="\n".join(f"<@{u}>" for u in g.subs), inline=True)
-        e.add_field(name="Host", value=f"<@{g.host_id}>", inline=True)
+        e.add_field(name="Hosts", value=", ".join(f"<@{uid}>" for uid in sorted(g.host_ids())), inline=True)
         e.set_footer(text="The Modfather")
         return e
 
@@ -1339,7 +1349,7 @@ class GameCog(commands.Cog):
         g = self.game_for(inter)
         if g.phase == SIGNUPS:
             raise GameError("The game hasn't started.")
-        is_host = inter.user.id == g.host_id or (themes.can_access(g.theme, inter.user.id) and await self.is_admin(inter.user))
+        is_host = g.is_host(inter.user.id) or (themes.can_access(g.theme, inter.user.id) and await self.is_admin(inter.user))
         if g.player(inter.user.id) and g.player(inter.user.id).alive and g.phase != ENDED:
             is_host = False      # a living player who is also an admin gets the public view
         everything = is_host and (private is not False) and g.phase != ENDED
@@ -1693,7 +1703,7 @@ class GameCog(commands.Cog):
             if archived:
                 overwrites = dict(archived.overwrites)
                 for target, overwrite in overwrites.items():
-                    if target.id not in (g.host_id, gd.me.id):
+                    if target.id not in g.host_ids() | {gd.me.id}:
                         overwrite.send_messages = False
                         overwrite.send_messages_in_threads = False
                 await archived.edit(overwrites=overwrites, reason="Archive prior-life player room after GM-approved re-entry")
@@ -1813,9 +1823,14 @@ class GameCog(commands.Cog):
         async with self.lock(g):
             old_host = g.host_id
             g.host_id = new_host.id
+            g.cohost_ids = [uid for uid in g.cohost_ids if uid != new_host.id]
+            if old_host != new_host.id and old_host not in g.former_host_ids:
+                g.former_host_ids.append(old_host)
             await self.save(g)
             await self.sync_assistant_access(g, new_host.id)
             await self.sync_assistant_access(g, old_host)
+            if g.phase != SIGNUPS:
+                await self.set_speaking(g, g.phase == DAY and not g.locked)
         hc = self.channel(g, "host")
         if hc:
             try:
@@ -1824,6 +1839,33 @@ class GameCog(commands.Cog):
                 pass
         await reply(inter, "Host transfer announced.", ephemeral=True)
         await self.post(g, f"{new_host.mention} is now the host.")
+
+    @game.command(name="cohost", description="Add or remove a full co-host with every game-host control")
+    @app_commands.describe(remove="Remove this member's co-host access")
+    async def host_cohost(self, inter: discord.Interaction, member: discord.Member, remove: bool = False):
+        g = self.game_for(inter)
+        # Inviting full hosts is a game-host decision, not an assistant/admin fallback.
+        if not g.is_host(inter.user.id):
+            raise GameError("Only a host of this game can add or remove co-hosts.")
+        await inter.response.defer(ephemeral=True)
+        async with self.lock(g):
+            g.set_cohost(member.id, remove)
+            await self.save(g)
+            try:
+                await self.ensure_community_rooms(g)
+                await self.sync_assistant_access(g, member.id)
+                if g.phase != SIGNUPS:
+                    await self.set_speaking(g, g.phase == DAY and not g.locked)
+                await self.refresh_signups(g)
+            except discord.HTTPException:
+                await reply(inter, "Co-host assignment saved, but some channel permissions need attention. Check the bot's permissions and retry.", ephemeral=True)
+                return
+            if not remove:
+                await self.dm(member.id, f"You are now a co-host of **{g.theme['name']}** in <#{g.channel_id}>. "
+                              "You can use every game-host command, including assistant assignments, live role edits and ending the game.")
+            await self.tell_host(g, f"Co-host {'removed' if remove else 'added'}: {member.mention}. "
+                                 "Current hosts: " + ", ".join(f"<@{uid}>" for uid in sorted(g.host_ids())))
+        await reply(inter, "Co-host removed." if remove else "Co-host added with full game-host controls and private-room access.", ephemeral=True)
 
     # ================================================================ deadlines
     async def after_actions_closed(self, g: Game, why: str):
@@ -1835,7 +1877,7 @@ class GameCog(commands.Cog):
         v = discord.ui.View(timeout=None)
         v.add_item(discord.ui.Button(label="Apply & start the day", style=discord.ButtonStyle.danger,
                                      custom_id=f"mafia:apply:{g.id}"))
-        await self.tell_host(g, f"<@{g.host_id}> Night {g.day} actions are closed ({why}). "
+        await self.tell_host(g, f"{' '.join(f'<@{uid}>' for uid in sorted(g.host_ids()))} Night {g.day} actions are closed ({why}). "
                                 "Check the preview, handle anything marked for your ruling, then apply.\n\n"
                                 + render.night_report(g, g.resolve_night()), view=v)
 
@@ -2014,9 +2056,9 @@ class GameCog(commands.Cog):
                     g.request_replacement(member.id)
                     await self.save(g)
                     await self.announce_replacement_needed(g, p, "left the server")
-                if member.id == g.host_id and g.phase != ENDED:
-                    await self.post(g, "⚠️ The host left the server. A server admin can take over "
-                                       "with `/host transfer`.")
+                if g.is_host(member.id) and g.phase != ENDED:
+                    await self.post(g, "⚠️ A game host left the server. Remaining hosts can continue. "
+                                       "Use `/host transfer` if the primary host needs replacing.")
 
     async def cog_app_command_error(self, inter: discord.Interaction, error: app_commands.AppCommandError):
         err = getattr(error, "original", error)
