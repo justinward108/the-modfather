@@ -11,7 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from . import config, render, themes, timeparse
+from . import catalog, config, render, themes, timeparse
 from .engine import DAY, DUSK, ENDED, NIGHT, NO_LYNCH, SIGNUPS, Game, GameError
 
 log = logging.getLogger("modfather")
@@ -846,6 +846,97 @@ class GameCog(commands.Cog):
 
     async def ac_any_player(self, inter, current):
         return await self.ac_living(inter, current, alive_only=False)
+
+    async def ac_edit_role(self, inter, current):
+        try:
+            g = self.game_for(inter)
+            await self.require_host(inter, g)
+        except GameError:
+            return []
+        return [app_commands.Choice(name=r["name"][:100], value=r["key"])
+                for r in catalog.search(current, g.theme.get("custom_roles"))]
+
+    async def ac_edit_action(self, inter, current):
+        try:
+            g = self.game_for(inter)
+            await self.require_host(inter, g)
+            p = g.require_player(self.target_id(g, inter.namespace.player, alive=False), alive=False)
+        except (GameError, AttributeError):
+            return []
+        return [app_commands.Choice(name=(a["name"] + " — " + ("unlimited" if a["uses"] is None else f"{g.uses_remaining(p,a)} left of {a['uses']}"))[:100], value=a["id"])
+                for a in g.action_options(p) if current.lower() in (a["name"]+" "+a["id"]).lower()][:25]
+
+    async def notify_character_edit(self, g, p):
+        await self.save(g)
+        await self.tell_host(g, f"**Character updated:** {p.name} — {g.character(p)}, {g.role(p)['full_name']}. "
+                             "Their queued personal action and any faction kill they carried were cancelled. "
+                             "Role/action changes clear the old PM to avoid stale instructions; use `/host edit pm_text:` to supply replacement text. "
+                             "Review `/host actions`; no phase, deadline or faction was changed.")
+        await self.private_message(g, p.user_id, "The GM updated your character or abilities. "
+                                   "Your queued action and any faction kill you carried were cancelled. "
+                                   "Check `/abilities`; resubmit if the GM allows it before actions close.",
+                                   embed=card_embed(render.role_card(g,p)))
+
+    @host.command(name="edit", description="Change an assigned character or role privately during play")
+    @app_commands.autocomplete(player=ac_any_player, role=ac_edit_role)
+    @app_commands.describe(role="Choose a catalog/custom role; replaces the action menu and clears old PM text",
+                           reset_uses="Explicitly reset spent action uses (normally preserved)",
+                           pm_text="Replacement private role PM text")
+    async def host_edit(self, inter: discord.Interaction, player: str, role: str | None = None,
+                        character: str | None = None, pm_text: str | None = None, reset_uses: bool = False):
+        g = self.game_for(inter)
+        await self.require_host(inter,g)
+        if role is None and character is None and pm_text is None and not reset_uses:
+            raise GameError("Choose a role, character name, PM text or an explicit use reset.")
+        if role is not None and not catalog.get_role(role,g.theme.get("custom_roles")):
+            matches = [r for r in catalog.search(role,g.theme.get("custom_roles"),limit=500) if r["name"].casefold()==role.casefold()]
+            if len(matches)!=1:
+                raise GameError("Choose the role from the dropdown.")
+            role=matches[0]["key"]
+        await inter.response.defer(ephemeral=True)
+        async with self.lock(g):
+            p=g.edit_character(self.target_id(g,player,alive=False),role_key=role,character=character,pm_text=pm_text,reset_uses=reset_uses)
+            await self.notify_character_edit(g,p)
+        await reply(inter,"Character updated privately. Spent uses were " + ("reset explicitly." if reset_uses else "preserved."),ephemeral=True)
+
+    @host.command(name="addaction", description="Give a character another night-action choice, optionally limited")
+    @app_commands.autocomplete(player=ac_any_player)
+    @app_commands.choices(ability=[app_commands.Choice(name=v[:100],value=k) for k,v in catalog.AUTO_ABILITIES.items() if k!="none"])
+    async def host_addaction(self, inter: discord.Interaction, player: str, name: str, ability: str, uses: int | None = None):
+        g=self.game_for(inter)
+        await self.require_host(inter,g)
+        await inter.response.defer(ephemeral=True)
+        async with self.lock(g):
+            p=g.edit_character(self.target_id(g,player,alive=False),operation="add",name=name,ability=ability,uses=uses)
+            await self.notify_character_edit(g,p)
+        await reply(inter,"Action added. Existing uses are preserved; the player still chooses only one action per night.",ephemeral=True)
+
+    @host.command(name="editaction", description="Change an existing action's ability, name or total use limit")
+    @app_commands.autocomplete(player=ac_any_player, action=ac_edit_action)
+    @app_commands.choices(ability=[app_commands.Choice(name=v[:100],value=k) for k,v in catalog.AUTO_ABILITIES.items() if k!="none"])
+    @app_commands.describe(uses="Total uses for this action, including uses already spent",unlimited="Remove the use limit",reset_uses="Explicitly clear uses spent on this action only")
+    async def host_editaction(self, inter: discord.Interaction, player: str, action: str, name: str | None = None,
+                              ability: str | None = None, uses: int | None = None, unlimited: bool = False, reset_uses: bool = False):
+        g=self.game_for(inter)
+        await self.require_host(inter,g)
+        if uses is not None and unlimited:
+            raise GameError("Choose a total use limit or unlimited, not both.")
+        await inter.response.defer(ephemeral=True)
+        async with self.lock(g):
+            p=g.edit_character(self.target_id(g,player,alive=False),operation="edit",action_id=action,name=name,ability=ability,uses=uses,unlimited=unlimited,reset_uses=reset_uses)
+            await self.notify_character_edit(g,p)
+        await reply(inter,"Action updated privately. Recheck `/host actions` before applying the night.",ephemeral=True)
+
+    @host.command(name="removeaction", description="Remove a character's night-action choice; removing the last leaves no action")
+    @app_commands.autocomplete(player=ac_any_player, action=ac_edit_action)
+    async def host_removeaction(self, inter: discord.Interaction, player: str, action: str):
+        g=self.game_for(inter)
+        await self.require_host(inter,g)
+        await inter.response.defer(ephemeral=True)
+        async with self.lock(g):
+            p=g.edit_character(self.target_id(g,player,alive=False),operation="remove",action_id=action)
+            await self.notify_character_edit(g,p)
+        await reply(inter,"Action removed privately. Other choices and spent uses are preserved.",ephemeral=True)
 
     async def ac_theme(self, inter, current):
         out = []
