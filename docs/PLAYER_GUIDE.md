@@ -4,6 +4,8 @@ You do not need to know the story, memorize every role or be a confident actor t
 
 This guide explains games hosted with **The Modfather**. Your GM’s posted rules and your own role message decide the details of your particular game. Examples here do not reveal the roles in any real game.
 
+**Prefer learning by doing? Run `/learn` in Discord.** It opens a private interactive guide with short lessons and practice questions. Use Back/Next, Start over, or the topic menu to cover basics, voting, nights, Town, Mafia, independent goals, claims, death and fair play. Answers give private explanations and you can try again. These are fictional exercises: they never read your real role, cast a real vote, submit an action or cost AI credit. The optional `topic` field opens a particular lesson directly. Progress stays in the open lesson card rather than a permanent score; run `/learn` again whenever you want to restart. Lessons do not require joining a game.
+
 ## What is Mafia?
 
 Mafia is a game of discussion, hidden information and deduction. Each real player receives a secret character, role and faction. The group tries to work out whom to trust while different factions pursue different goals.
@@ -146,6 +148,7 @@ If you had been Mafia, the same conversation would be an opportunity to particip
 
 | You want to… | Use |
 | --- | --- |
+| Learn with private practice questions | `/learn` — optionally choose a topic |
 | Retrieve your role | `/role` |
 | Check your action menu and uses | `/abilities` |
 | Vote or remove a vote | `/vote` · `/unvote` |
