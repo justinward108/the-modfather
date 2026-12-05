@@ -291,6 +291,24 @@ Do not use Apply as another preview. Applying is the point where the game advanc
 
 ### Correcting or adjudicating the game
 
+#### Change a character during play
+
+Use `/host edit player:@Player role:Jailkeeper` to change an assigned role during any active day, dusk or night. Choose the role from the dropdown; saved custom roles in this game's snapshot are included. Optional `character` and `pm_text` fields change the character name and private role message. This also works on dead characters, but does not revive them or rewrite their already-published death reveal. Finished games cannot be edited this way.
+
+To change the action menu directly:
+
+- `/host addaction player:@Player name:Emergency protection ability:Protect a player from kills uses:1` adds a one-use choice alongside existing actions. Choose the ability in Discord's dropdown; omit `uses` for unlimited.
+- `/host editaction player:@Player action:... uses:3` sets that action's **total** allowance to three, including uses already spent. Use `unlimited:True` to remove the limit. Optional `name` and `ability` change those fields.
+- `/host removeaction player:@Player action:...` removes the selected choice. Removing the last action leaves no personal night action; it does not restore the old role default.
+
+The action dropdown includes exhausted actions so you can correct them. Spent uses remain spent unless you explicitly set `reset_uses:True`. On `/host edit`, that resets the character's action-use counters; on `/host editaction`, it resets only the selected action's counter. A replacement inherits the edited slot and remaining uses. Players still choose only one action per night, including carrying a shared kill.
+
+Changing a role replaces its action menu with the new role's normal abilities. Slot modifiers and vote overrides remain, so review those when changing roles. Role/action changes clear old custom PM text to avoid contradictory instructions; the bot provides a current basic role card, and you can set replacement prose with `/host edit pm_text:...` afterward.
+
+Edits cancel that player's queued personal action and any faction kill they were carrying, while leaving other players' submissions intact. The player and GM receive private notices. If actions have closed, use `/host reopen` before accepting a revised submission. Preview again before applying. Editing does not change faction, revive the character, reopen voting, advance phases or automatically end the game; adjudicate any resulting threshold/win changes deliberately.
+
+These commands change only the running game's snapshot, not the saved dashboard theme. Use the dashboard for future-game changes.
+
 | Need | Tool and consequence |
 | --- | --- |
 | Pause public discussion | `/host lock`; `/host unlock` restores discussion as appropriate for the phase. |
@@ -472,6 +490,10 @@ After the debrief and any archive copying, run `/game cleanup`. You have now com
 | Command | Purpose / example |
 | --- | --- |
 | `/host lynch player` | Force a player’s lynch. |
+| `/host edit player [role] [character] [pm_text] [reset_uses]` | Privately change an assigned character/role or its PM during play; choose roles from the dropdown. |
+| `/host addaction player name ability [uses]` | Add a named action choice; omit use limit for unlimited. |
+| `/host editaction player action [name] [ability] [uses] [unlimited] [reset_uses]` | Change a choice and its total allowance; spent uses are preserved unless explicitly reset. |
+| `/host removeaction player action` | Remove a choice, including the last personal action. |
 | `/host kill player [cause] [at_dawn]` | Kill immediately, or queue an unconditional dawn death. Example: `/host kill player:@Player at_dawn:True`. |
 | `/host modkill player [reason]` | Remove a participant through death; reason is included in the public notice. |
 | `/host revive player` | Bring a dead slot back; consider information exposure first. |

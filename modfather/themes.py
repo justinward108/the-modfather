@@ -272,6 +272,7 @@ def validate(raw: dict) -> dict:
             "auto_resurrect": bool(s.get("auto_resurrect", False)),
             "reveal_on_death": reveal, "killer_win": win, "kill_goal": goal,
             "night_actions": cleaned_actions,
+            "night_actions_override": bool(s.get("night_actions_override", False)),
             "min_players": mp,
             "character": _s(s.get("character"), f"{label} character name", 80, True),
             "role_key": role_key,
@@ -313,16 +314,22 @@ def slot_role(theme: dict, slot: dict) -> dict:
     mod_names = {m["key"]: m["name"] for m in catalog.modifiers()}
     shown_mods = [mod_names[m] for m in slot.get("modifiers", []) if m in mod_names]
     name = slot.get("display_name") or base["name"]
+    description = base.get("description") or ""
+    if slot.get("night_actions_override"):
+        description = "Choose one action per night.\n" + "\n".join(
+            f"{a['name']}: {catalog.AUTO_ABILITIES.get(a['ability'], a['ability'])} "
+            + ("(unlimited)." if a['uses'] is None else f"({a['uses']} total uses, including spent attempts).")
+            for a in slot.get("night_actions", [])) if slot.get("night_actions") else "No personal night action."
     return {
         "key": base["key"],
         "base_name": base["name"],
         "name": name,
         "full_name": " ".join(shown_mods + [name]) if shown_mods else name,
-        "description": base.get("description") or "",
+        "description": description,
         "confidence": base.get("confidence", "custom" if base.get("source") == "custom" else "none"),
         "pm_text": slot.get("pm_text") or "",
-        "ability": base.get("ability", "manual"),
-        "night_actions": slot.get("night_actions") or base.get("night_actions") or [],
+        "ability": "none" if slot.get("night_actions_override") and not slot.get("night_actions") else base.get("ability", "manual"),
+        "night_actions": slot.get("night_actions", []) if slot.get("night_actions_override") else slot.get("night_actions") or base.get("night_actions") or [],
         "traits": traits,
         "vote_weight": weight,
         "tags": base.get("tags", []),

@@ -53,6 +53,8 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | `/host day [ends]` | Apply the night and start the next day, optionally with a specific end time |
 | `/host night` · `/host endday [no_lynch]` · `/host lynch player` | End the day now (plurality) and start the night · end the day · force a lynch |
 | `/host actions` | List the night actions sent so far, and who's missing |
+| `/host edit player [role] [character] [pm_text] [reset_uses]` | Change an assigned character/role privately in a running game |
+| `/host addaction` · `/host editaction` · `/host removeaction` | Add, alter or remove live action choices and their total use limits; preserve spent uses by default |
 | `/host reveal player mode` | Override a living player's death reveal: theme/slot default, role, alignment or character only |
 | `/host announcement phase [text]` | Save and privately preview opening flavor text for the next day/night transition; no immediate public post |
 | `/host assistant member scope [player] [faction] [remove]` | GM only: grant player support, faction support or non-player GM overview; remove all assignments with `remove:True` |

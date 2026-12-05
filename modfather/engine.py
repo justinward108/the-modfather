@@ -5,6 +5,8 @@ Player ids are Discord user ids (ints). NO_LYNCH (0) is the vote target for "No 
 from __future__ import annotations
 
 import random
+import copy
+import uuid
 import time
 from dataclasses import asdict, dataclass, field
 
@@ -31,6 +33,7 @@ class Player:
     resurrection_due: int | None = None
     reveal_on_death: str | None = None
     death_reveal: str | None = None
+    death_flip: str | None = None
     action_uses: dict = field(default_factory=dict)
     action_last_targets: dict = field(default_factory=dict)
     kill_count: int = 0
@@ -315,6 +318,7 @@ class Game:
         """Remove a player from the game (night death, lynch, modkill, host kill)."""
         p = self.require_player(uid)
         p.death_reveal = self.reveal_mode(p)
+        p.death_flip = None
         p.alive = False
         if allow_resurrection and self.slot(p).get("auto_resurrect") and not p.resurrection_used:
             p.resurrection_used = True
@@ -346,6 +350,7 @@ class Game:
         p.alive, p.death = True, ""
         p.resurrection_due = None
         p.death_reveal = None
+        p.death_flip = None
         self.log(f"{self.label(p)} was revived by the host.")
         return p
 
@@ -354,7 +359,7 @@ class Game:
         returned = []
         for p in self.players.values():
             if not p.alive and p.resurrection_due is not None and p.resurrection_due <= self.day + 1:
-                p.alive, p.death, p.death_reveal = True, "", None
+                p.alive, p.death, p.death_reveal, p.death_flip = True, "", None, None
                 p.resurrection_due = None
                 returned.append(p)
                 self.log(f"{p.name} automatically resurrected at dawn.")
@@ -373,6 +378,8 @@ class Game:
         p.reveal_on_death = None if mode == "inherit" else mode
 
     def flip_text(self, p: Player) -> str:
+        if not p.alive and p.death_flip is not None:
+            return p.death_flip
         reveal = self.reveal_mode(p)
         if reveal == "role":
             return f"{self.character(p)} — {self.role(p)['full_name']} ({self.slot(p)['faction']})"
@@ -1038,6 +1045,76 @@ class Game:
         return died
 
     # ------------------------------------------------------------ win conditions
+    def edit_character(self, uid: int, *, role_key=None, character=None, pm_text=None,
+                       operation=None, action_id=None, name=None, ability=None, uses=None,
+                       unlimited=False, reset_uses=False):
+        """Edit this game's slot only; preserve state and cancel the occupant's queued choices."""
+        if self.phase in (SIGNUPS, ENDED):
+            raise GameError("Edit assigned characters during a running game; use the dashboard before signups.")
+        p = self.require_player(uid, alive=False)
+        candidate = copy.deepcopy(self.theme)
+        previous_flip = self.flip_text(p) if not p.alive else None
+        slot = candidate["slots"][p.slot]
+        migrated = None
+        if role_key is not None:
+            slot.update(role_key=role_key, display_name="", pm_text="", night_actions=[], night_actions_override=False)
+        if character is not None:
+            slot["character"] = character
+        if pm_text is not None:
+            slot["pm_text"] = pm_text
+        if operation:
+            options = copy.deepcopy(self.action_options(p))
+            for a in options:
+                if a["id"] == "default":
+                    a["id"] = "live_default"
+                    migrated = (p.shots_used, p.last_target)
+            if operation == "add":
+                options.append({"id": "live_" + uuid.uuid4().hex[:10], "name": name, "ability": ability, "uses": uses})
+            else:
+                selected = next((a for a in options if a["id"] == ("live_default" if action_id == "default" else action_id)), None)
+                if not selected:
+                    raise GameError("Choose one of this character's current actions.")
+                if operation == "remove":
+                    options.remove(selected)
+                elif operation == "edit":
+                    if name is not None: selected["name"] = name
+                    if ability is not None: selected["ability"] = ability
+                    if uses is not None: selected["uses"] = uses
+                    if unlimited: selected["uses"] = None
+                else:
+                    raise GameError("Unknown action edit.")
+            slot.update(night_actions=options, night_actions_override=True, pm_text="")
+        effective = themes.slot_role(candidate, slot)
+        abilities = [a["ability"] for a in effective["night_actions"]] or [effective["ability"]]
+        if not any(a in ("kill", "strongkill") for a in abilities):
+            slot["killer_win"] = "legacy"
+        try:
+            validated = themes.validate(candidate)
+        except themes.ThemeError as error:
+            raise GameError(str(error)) from error
+        self.theme = validated
+        if previous_flip is not None:
+            p.death_flip = previous_flip
+        if migrated:
+            p.action_uses["live_default"], p.action_last_targets["live_default"] = migrated
+        if reset_uses:
+            if operation == "edit":
+                aid = "live_default" if action_id == "default" else action_id
+                p.action_uses.pop(aid, None)
+                p.action_last_targets.pop(aid, None)
+            else:
+                p.shots_used, p.last_target = 0, None
+                p.action_uses.clear()
+                p.action_last_targets.clear()
+        for key in list(self.actions):
+            if key == str(uid) or key.startswith(f"{uid}:"):
+                del self.actions[key]
+        for faction, kill in list(self.faction_kills.items()):
+            if kill.get("actor") == uid:
+                del self.faction_kills[faction]
+        self.log(f"GM edited {p.name}'s character/role/actions; queued choices cancelled.")
+        return p
+
     def check_win(self) -> list[str] | None:
         """Return winning faction names (and solo winners as 'Name (Character)'), or None.
 
