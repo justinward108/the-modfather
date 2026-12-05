@@ -185,6 +185,8 @@ def role_card(g: Game, p) -> dict:
         fields += [("Role", role["full_name"]), ("Faction", slot["faction"]),
                    ("Ability", role["description"] or "*Your host will give you the details of this role.*")]
     ab = role["ability"]
+    fields.append(("New to Mafia?", "Use `/learn` for private interactive lessons and practice. "
+                   "It never reads your secret role or submits real votes/actions. Your GM's rules take priority."))
     if slot.get("auto_resurrect"):
         fields.append(("Automatic resurrection", "Once per game, after a normal death you return at the next dawn. "
                        "You cannot vote, act or enter dead chat while awaiting your return. GM kills and modkills bypass this. "

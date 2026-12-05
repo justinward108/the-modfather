@@ -39,6 +39,8 @@ A practical handbook for experienced Mafia hosts using Discord. You do not need 
 
 In examples, `@Player` means choose the actual member or target from Discord’s suggestions. A character such as Luke Skywalker is a secret role assignment; players normally vote for Discord participants, not hidden character names. Use Discord’s command fields rather than typing square brackets literally.
 
+For new players, recommend **`/learn`** before the game or whenever they have time. This private interactive guide offers ten short lessons, topic navigation and practice questions with immediate feedback. It does not inspect secret assignments or mutate the game, requires no AI service, and does not report grades to the GM. It teaches general mechanics rather than coaching anyone through your actual setup. The signup post, opening and role cards remind players about it. Your posted rules and individual PMs still take priority.
+
 ## Access and where everything happens
 
 Run `/mafia dashboard` to obtain the dashboard link. A configured game-runner role, the bot’s admin role, or Manage Server permission allows dashboard access and game creation. If you cannot access your server, ask its owner to grant the appropriate access. You do not need to install or configure the bot yourself.
@@ -458,6 +460,7 @@ After the debrief and any archive copying, run `/game cleanup`. You have now com
 | Command | Purpose / example |
 | --- | --- |
 | `/role` | Retrieve your own role privately. |
+| `/learn [topic]` | Private interactive beginner lessons with fictional practice questions, navigation and retry feedback. No game or role assignment required. |
 | `/vote target` | Cast/change your vote. Example: `/vote target:@Player`; choose No Lynch where allowed. |
 | `/unvote` | Remove your vote. |
 | `/votecount [day] [history]` | Current count or an earlier final count. Example: `/votecount day:1 history:True`. |

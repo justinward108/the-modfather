@@ -11,7 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from . import catalog, config, render, themes, timeparse
+from . import catalog, config, learning, render, themes, timeparse
 from .engine import DAY, DUSK, ENDED, NIGHT, NO_LYNCH, SIGNUPS, Game, GameError
 
 log = logging.getLogger("modfather")
@@ -81,6 +81,13 @@ class GameCog(commands.Cog):
     sub = app_commands.Group(name="sub", description="Substitute list", guild_only=True)
     mafia = app_commands.Group(name="mafia", description="Bot settings", guild_only=True)
     notes = app_commands.Group(name="notes", description="Your private, persistent game notebook", guild_only=True)
+
+    @app_commands.command(name="learn", description="Learn Mafia privately with interactive lessons and practice questions")
+    @app_commands.choices(topic=[app_commands.Choice(name=lesson.title,value=lesson.key) for lesson in learning.LESSONS])
+    async def learn_cmd(self, inter: discord.Interaction, topic: str = "basics"):
+        index=next((i for i,lesson in enumerate(learning.LESSONS) if lesson.key==topic),0)
+        embed,view=learning.page(inter.user.id,index)
+        await reply(inter,embed=embed,view=view,ephemeral=True)
 
     def __init__(self, bot):
         self.bot = bot
@@ -1106,7 +1113,7 @@ class GameCog(commands.Cog):
                 if g.phase == SIGNUPS else "Join adds you to the sub list. Leave requests a replacement or removes your sub entry."
                 if g.phase != ENDED else "This game is finished. This original signup record is retained for reference.")
         e = discord.Embed(title=f"🎭 {state}: {g.theme['name']}",
-                          description=(g.theme.get("description") or "A new game of Mafia!") + "\n\n" + hint,
+                          description=(g.theme.get("description") or "A new game of Mafia!") + "\n\n" + hint + "\nNew to Mafia? Use `/learn` for private interactive lessons and practice.",
                           color=discord.Color.dark_red())
         names = [f"<@{u}>" for u in g.signups]
         e.add_field(name=f"Players ({len(g.signups)}/{g.max_players})",
@@ -1205,7 +1212,8 @@ class GameCog(commands.Cog):
         if problems:
             await self.tell_host(g, "⚠️ Setup problems:\n" + "\n".join(f"• {x}" for x in problems))
         text = (f"🎲 **{g.theme['name']} has begun** with {len(g.players)} players! "
-                "Roles have been sent by DM — use `/role` any time to see yours privately.")
+                "Roles have been sent by DM — use `/role` any time to see yours privately. "
+                "New players can use `/learn` for private lessons and practice questions.")
         if failed:
             text += "\n(" + ", ".join(f"<@{p.user_id}>" for p in failed) + \
                     ": I couldn't DM you. Use `/role` to see your role.)"
@@ -1943,6 +1951,9 @@ class GameCog(commands.Cog):
         if inter.type != discord.InteractionType.component:
             return
         cid = (inter.data or {}).get("custom_id", "")
+        if cid.startswith("learn:"):
+            await learning.handle(inter,cid)
+            return
         if not cid.startswith("mafia:"):
             return
         _, action, gid = cid.split(":", 2)
