@@ -146,6 +146,8 @@ If you had been Mafia, the same conversation would be an opportunity to particip
 
 ## Quick command card
 
+Use **`/help`** for the general command guide. Its topic menu separates player commands, night actions and host controls. The optional `command` field looks up one command's actual required and optional fields. Help is private, needs no game and does not reveal secret roles. Use `/learn` instead when you want lessons and practice questions.
+
 | You want to… | Use |
 | --- | --- |
 | Learn with private practice questions | `/learn` — optionally choose a topic |
