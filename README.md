@@ -25,6 +25,7 @@ A Discord GM assistant for themed, forum-style Mafia games, plus a web dashboard
 | Command | What it does |
 |---|---|
 | `/learn [topic]` | Private interactive beginner lessons, faction explanations and practice questions; no real game actions or AI charges |
+| `/help [topic] [command]` | Private player/GM command browser; choose a topic or look up a command's current options |
 | `/role` | See your role PM (only you can see it) |
 | `/vote target` · `/unvote` | Voting. You can also type `VOTE: name` / `UNVOTE` in the game channel |
 | `/votecount [day] [history]` | Today's live count, or the final count and outcome of any earlier day. `history` lists every vote and unvote in order, with times |

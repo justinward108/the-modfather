@@ -436,6 +436,8 @@ After the debrief and any archive copying, run `/game cleanup`. You have now com
 
 ## Discord command reference
 
+For current command help inside Discord, use **`/help`**. Choose a topic from its menu or select a particular command with `/help command:` to see its required/optional fields and fixed choices. These private help pages use the bot's registered command definitions and do not require an active game. Reading a command's help does not grant permission to execute it.
+
 `[field]` below means optional; it is not literal Discord syntax. Choose options from the command’s fields/dropdowns. Player-target examples mean the actual Discord participant. Run commands in the relevant game channel or its game rooms so the bot can identify the game. Some personal commands also support DM use when the bot can identify the player’s game.
 
 ### Dashboard and game lifecycle
@@ -461,6 +463,7 @@ After the debrief and any archive copying, run `/game cleanup`. You have now com
 | --- | --- |
 | `/role` | Retrieve your own role privately. |
 | `/learn [topic]` | Private interactive beginner lessons with fictional practice questions, navigation and retry feedback. No game or role assignment required. |
+| `/help [topic] [command]` | General private command browser with player, night, hosting, GM and server-settings topics, individual usage and guide links. |
 | `/vote target` | Cast/change your vote. Example: `/vote target:@Player`; choose No Lynch where allowed. |
 | `/unvote` | Remove your vote. |
 | `/votecount [day] [history]` | Current count or an earlier final count. Example: `/votecount day:1 history:True`. |

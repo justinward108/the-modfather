@@ -11,7 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from . import catalog, config, learning, render, themes, timeparse
+from . import catalog, config, helptext, learning, render, themes, timeparse
 from .engine import DAY, DUSK, ENDED, NIGHT, NO_LYNCH, SIGNUPS, Game, GameError
 
 log = logging.getLogger("modfather")
@@ -81,6 +81,17 @@ class GameCog(commands.Cog):
     sub = app_commands.Group(name="sub", description="Substitute list", guild_only=True)
     mafia = app_commands.Group(name="mafia", description="Bot settings", guild_only=True)
     notes = app_commands.Group(name="notes", description="Your private, persistent game notebook", guild_only=True)
+
+    async def ac_help_command(self, inter, current):
+        return [app_commands.Choice(name="/"+c.qualified_name,value=c.qualified_name)
+                for c in helptext.commands(self) if current.lower().lstrip("/") in c.qualified_name.lower()][:25]
+
+    @app_commands.command(name="help", description="Find player and GM commands, usage options and links to the guides")
+    @app_commands.choices(topic=[app_commands.Choice(name=label,value=key) for key,label in helptext.TOPICS.items()])
+    @app_commands.autocomplete(command=ac_help_command)
+    async def help_cmd(self, inter: discord.Interaction, topic: str = "overview", command: str | None = None):
+        embed,view=helptext.page(self,inter.user.id,topic,command)
+        await reply(inter,embed=embed,view=view,ephemeral=True)
 
     @app_commands.command(name="learn", description="Learn Mafia privately with interactive lessons and practice questions")
     @app_commands.choices(topic=[app_commands.Choice(name=lesson.title,value=lesson.key) for lesson in learning.LESSONS])
@@ -1951,6 +1962,9 @@ class GameCog(commands.Cog):
         if inter.type != discord.InteractionType.component:
             return
         cid = (inter.data or {}).get("custom_id", "")
+        if cid.startswith("help:"):
+            await helptext.handle(self,inter,cid)
+            return
         if cid.startswith("learn:"):
             await learning.handle(inter,cid)
             return
